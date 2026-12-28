@@ -91,6 +91,24 @@ export async function sha256Hex(input: string): Promise<string> {
   return bytesToHex(new Uint8Array(digest));
 }
 
+/** Keyed hash for low-entropy secrets (OTP codes) so a DB leak can't be brute-forced offline. */
+export async function hmacSha256Hex(secret: string, input: string): Promise<string> {
+  const c = getCrypto();
+  const key = await c.subtle.importKey(
+    "raw",
+    new TextEncoder().encode(secret) as BufferSource,
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"],
+  );
+  const signature = await c.subtle.sign(
+    "HMAC",
+    key,
+    new TextEncoder().encode(input) as BufferSource,
+  );
+  return bytesToHex(new Uint8Array(signature));
+}
+
 export function validateNewPassword(password: unknown): password is string {
   return (
     typeof password === "string" && password.length >= MIN_PASSWORD_LEN && password.length <= 256
@@ -179,21 +197,23 @@ export function isSecureRequest(request: Request): boolean {
 
 /**
  * Same-origin check for cookie-authenticated requests (CSRF defence in depth
- * on top of SameSite=Lax). Cross-origin Origin/Referer values are always
- * rejected. State-changing methods must present a same-host Origin/Referer
- * (browsers always send Origin on these); safe methods may omit it for
+ * on top of SameSite=Lax). If Origin is present it is authoritative and is
+ * never overridden by a same-host Referer. State-changing methods must present
+ * a same-host Origin (browsers always send it); safe methods may omit it for
  * curl/programmatic reads.
  */
 export function isAllowedAdminOrigin(request: Request): boolean {
   const origin = request.headers.get("origin");
   const referer = request.headers.get("referer");
   const mutating = !["GET", "HEAD", "OPTIONS"].includes(request.method.toUpperCase());
+  // If Origin is present it is authoritative; never fall back to Referer when
+  // a cross-origin Origin was explicitly supplied.
   if (!origin && !referer) return !mutating;
   try {
     const host = new URL(request.url).host;
-    if (origin && new URL(origin).host === host) return true;
-    if (referer && new URL(referer).host === host) return true;
-    return false;
+    if (origin) return new URL(origin).host === host;
+    if (referer) return new URL(referer).host === host;
+    return !mutating;
   } catch {
     return false;
   }

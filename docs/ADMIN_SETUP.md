@@ -29,7 +29,10 @@ npm run db:migrate:remote   # production
 ```
 
 This applies everything under `migrations/`. Re-run both commands after pulling
-updates that add new migration files.
+updates that add new migration files. If the Worker is connected to GitHub
+(Cloudflare Workers Builds), a push triggers build/deploy only — it does **not**
+apply D1 migrations automatically. Run `npm run db:migrate:remote` before
+deploying changes that need a new migration.
 
 ## 3. Create your admin user (hashed, never plaintext)
 
@@ -59,14 +62,25 @@ listing never needs it. Configure delivery with:
 
 ```bash
 npx wrangler secret put RESEND_API_KEY
-npx wrangler secret put ADMIN_EMAIL
+npx wrangler secret put ADMIN_EMAIL      # optional if CONTACT_TO_EMAIL is set
+npx wrangler secret put ADMIN_OTP_SECRET # optional but recommended
 npm run db:migrate:remote
 ```
 
+OTP hashes use HMAC with `ADMIN_OTP_SECRET` (falling back to `RESEND_API_KEY`
+when unset). Set a separate random 32-byte secret in production (for example
+`openssl rand -hex 32`); rotating it invalidates any codes already sent. The
+verification recipient is `ADMIN_EMAIL`, falling back to `CONTACT_TO_EMAIL`.
 Codes are short-lived and single-use; grants are bound to your session and end
-with logout or a password change. Local `.dev.vars` fallback mode has no email
-channel and only runs when `LOCAL_DEV_FALLBACK=1` is set; production with D1
-always enforces step-up.
+with logout or a password change. Contact submissions and login attempts are
+rate-limited in D1, so migration `0006_contact_rate_limits.sql` must be applied.
+Contact IPs are pseudonymized with a one-way keyed hash before
+storage/rate-limit bucketing (using `ADMIN_OTP_SECRET`, falling back to
+`RESEND_API_KEY`), and inbox rows older than `CONTACT_RETENTION_DAYS` (default
+180) are pruned automatically. Migration `0007_contact_ip_privacy.sql` clears
+legacy raw IPs. Local `.dev.vars` fallback mode has no email channel and only
+runs when `LOCAL_DEV_FALLBACK=1` is set; production with D1 always enforces
+step-up.
 
 ## How the public site behaves
 

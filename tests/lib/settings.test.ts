@@ -50,6 +50,12 @@ describe("site settings", () => {
     expect(validateSettingValue("contact_email", "a@b.co").ok).toBe(true);
     expect(validateSettingValue("hero_roles", "  \n ").ok).toBe(false);
     expect(validateSettingValue("contact_blurb", "x".repeat(2001)).ok).toBe(false);
+    for (const bad of ["javascript:alert(1)", "//evil.com", "/\\evil.com", "https://x.io/\n"]) {
+      expect(validateSettingValue("social_github", bad).ok).toBe(false);
+    }
+    expect(validateSettingValue("social_github", "https://github.com/example").ok).toBe(true);
+    expect(validateSettingValue("social_github", "/local").ok).toBe(true);
+    expect(validateSettingValue("social_github", "").ok).toBe(true);
     expect(SETTING_DEFS.length).toBeGreaterThan(15);
   });
 });

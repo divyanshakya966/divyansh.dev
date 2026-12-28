@@ -5,6 +5,7 @@ import { toast } from "sonner";
 import { useSiteSettings } from "@/hooks/use-content";
 import { NAV_OFFSET, useWindowManager } from "@/hooks/use-window-manager";
 import { ResizeHandles } from "@/components/portfolio/ResizeHandles";
+import { trapTabKey } from "@/lib/focus-trap";
 import { safeHref } from "@/lib/utils";
 import type { ContentItem } from "@/lib/content";
 
@@ -50,7 +51,7 @@ const HELP: Line[] = [
   { text: "  open <github|linkedin|resume> — open in new tab" },
   { text: "  neofetch / uname / uptime / ps  — system jazz" },
   { text: "  ping <host> / man <cmd> / cowsay <msg>" },
-  { text: "  reboot              — replay the GRUB boot sequence" },
+  { text: "  reboot              — replay the brief boot intro" },
   { text: "  exit / clear        — window hygiene" },
   { text: "", dim: true },
   {
@@ -86,8 +87,8 @@ const MAN_PAGES: Record<string, Line[]> = {
     { text: " cowsay <message>   {default} moo'd — try: cowsay hire-me", dim: true },
   ],
   reboot: [
-    { text: "REBOOT(1) — replay the GNU GRUB screen" },
-    { text: " reboot   closes this shell and boots divyansh.dev from scratch", dim: true },
+    { text: "REBOOT(1) — replay the boot intro" },
+    { text: " reboot   closes this shell and replays the brief intro", dim: true },
   ],
   sudo: [
     { text: "sudo(8): this is a guest shell. 'sudo hire-me' lives outside the sudoers file." },
@@ -159,6 +160,10 @@ export function Terminal() {
   const emailRaw = (settings.contact_email ?? "").trim();
   const email = emailRaw.includes("@") ? emailRaw : "divyanshakya.dev@gmail.com";
   const github = safeHref(settings.social_github ?? "", "https://github.com/divyanshakya966");
+  const linkedin = safeHref(
+    settings.social_linkedin ?? "",
+    "https://www.linkedin.com/in/divyanshakya966",
+  );
   // Anchored in an effect: Date.now() must not run during render.
   useEffect(() => {
     if (bootedAt.current === 0) bootedAt.current = Date.now();
@@ -185,10 +190,12 @@ export function Terminal() {
   }, [open, isFocused, minimize, toggle]);
 
   useEffect(() => {
-    if (open) {
+    if (!open) return;
+    const timer = window.setTimeout(() => {
       setValue("");
-      window.setTimeout(() => inputRef.current?.focus(), 60);
-    }
+      inputRef.current?.focus();
+    }, 60);
+    return () => window.clearTimeout(timer);
   }, [open]);
 
   // Restoring should hand focus back to the prompt.
@@ -331,11 +338,14 @@ export function Terminal() {
         break;
       case "open": {
         const where = (args[0] ?? "").toLowerCase();
-        if (where === "github") window.open(github, "_blank", "noopener");
-        else if (where === "linkedin")
-          window.open("https://www.linkedin.com/in/divyanshakya966", "_blank", "noopener");
+        if (where === "github") window.open(github, "_blank", "noopener,noreferrer");
+        else if (where === "linkedin") window.open(linkedin, "_blank", "noopener,noreferrer");
         else if (where === "resume")
-          window.open("/resume/Divyansh_Shakya_Resume_Digital.pdf", "_blank", "noopener");
+          window.open(
+            "/resume/Divyansh_Shakya_Resume_Digital.pdf",
+            "_blank",
+            "noopener,noreferrer",
+          );
         else {
           print([{ text: "open: github | linkedin | resume", dim: true }]);
           break;
@@ -567,6 +577,7 @@ export function Terminal() {
             }`}
             onMouseDown={focus}
             onClick={(e) => e.stopPropagation()}
+            onKeyDown={(e) => trapTabKey(e, e.currentTarget)}
           >
             <div
               onPointerDown={startDrag}

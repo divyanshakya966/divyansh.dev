@@ -27,9 +27,15 @@ export function Building() {
   const { settings } = useSiteSettings();
 
   if (!isSectionVisible(settings, "building") || items.length === 0) return null;
-  const build = items.find((i) => (i.meta ?? {}).card === "build") ?? items[0]!;
   const learn = items.find((i) => (i.meta ?? {}).card === "learn");
   const now = items.find((i) => (i.meta ?? {}).card === "now");
+  // Never reuse a learn/now item as the build card when no build card exists.
+  const build =
+    items.find((i) => (i.meta ?? {}).card === "build") ??
+    items.find((i) => {
+      const card = (i.meta ?? {}).card;
+      return card !== "learn" && card !== "now";
+    });
 
   return (
     <Section
@@ -62,16 +68,18 @@ export function Building() {
             </span>
           </div>
           <div className="grid md:grid-cols-3 md:divide-x divide-white/10 divide-y md:divide-y-0">
-            <div className="group p-6 transition-colors hover:bg-white/[0.02]">
-              <Hammer
-                size={18}
-                className="text-foreground transition-transform duration-300 group-hover:rotate-12"
-              />
-              <h3 className="mt-4 font-semibold">{build.title}</h3>
-              <p className="mt-2 text-sm text-muted-foreground leading-relaxed">
-                {build.description}
-              </p>
-            </div>
+            {build ? (
+              <div className="group p-6 transition-colors hover:bg-white/[0.02]">
+                <Hammer
+                  size={18}
+                  className="text-foreground transition-transform duration-300 group-hover:rotate-12"
+                />
+                <h3 className="mt-4 font-semibold">{build.title}</h3>
+                <p className="mt-2 text-sm text-muted-foreground leading-relaxed">
+                  {build.description}
+                </p>
+              </div>
+            ) : null}
 
             {learn ? (
               <div className="group p-6 transition-colors hover:bg-white/[0.02]">

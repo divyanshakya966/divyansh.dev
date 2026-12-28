@@ -19,9 +19,15 @@ CONTACT_TO_EMAIL=
 #   npx wrangler secret put ADMIN_EMAIL
 # ADMIN_EMAIL=
 
-# Optional — rate limiting (defaults match wrangler.jsonc: 5 requests / 10 min).
+# Optional — keyed hash secret for OTP codes and contact IP pseudonymization.
+# Falls back to RESEND_API_KEY. Generate with: openssl rand -hex 32
+# ADMIN_OTP_SECRET=
+
+# Optional — rate limiting (defaults match wrangler.jsonc: 5 requests / 10 min)
+# and contact inbox retention.
 CONTACT_RATE_LIMIT_MAX=5
 CONTACT_RATE_LIMIT_WINDOW_MS=600000
+CONTACT_RETENTION_DAYS=180
 
 # Optional — Cloudflare Turnstile captcha on the contact form. When set, the
 # matching site key must be saved in /admin → Site settings (turnstile_site_key);
@@ -31,7 +37,7 @@ CONTACT_RATE_LIMIT_WINDOW_MS=600000
 # Optional — local admin fallback BEFORE D1 is set up (local dev only).
 # Production uses D1 `admin_users`. Generate values with: npm run admin:create
 # Most reliable: export them when starting dev, e.g.
-#   ADMIN_USERNAME=divyansh ADMIN_PASSWORD_HASH=<hex> ADMIN_PASSWORD_SALT=<hex> npm run dev
+#   ADMIN_USERNAME=admin ADMIN_PASSWORD_HASH=<hex> ADMIN_PASSWORD_SALT=<hex> npm run dev
 # ADMIN_USERNAME=
 # ADMIN_PASSWORD_HASH=
 # ADMIN_PASSWORD_SALT=

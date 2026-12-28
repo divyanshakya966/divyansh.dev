@@ -168,13 +168,38 @@ const MAX_TAGS = 24;
 const MAX_TAG_LEN = 48;
 const MAX_META_LEN = 4000;
 
-function cleanUrl(url: string): string {
-  const trimmed = url.trim();
-  if (!trimmed) return "";
-  if (/^https?:\/\//i.test(trimmed) || /^\/(?![/\\])/.test(trimmed)) {
-    return trimmed.slice(0, MAX_URL);
+function hasControlCharacters(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
   }
-  return "";
+  return false;
+}
+
+function validateUrlField(
+  url: string,
+  label: string,
+): { ok: true; value: string } | { ok: false; error: string } {
+  if (hasControlCharacters(url)) {
+    return { ok: false, error: `${label} contains control characters.` };
+  }
+  const trimmed = url.trim();
+  if (!trimmed) return { ok: true, value: "" };
+  if (trimmed.length > MAX_URL) {
+    return { ok: false, error: `${label} is too long (max ${MAX_URL} chars).` };
+  }
+  if (/^\/(?![/\\])/.test(trimmed)) return { ok: true, value: trimmed };
+  if (/^https?:\/\//i.test(trimmed)) {
+    try {
+      const parsed = new URL(trimmed);
+      if ((parsed.protocol === "http:" || parsed.protocol === "https:") && parsed.hostname) {
+        return { ok: true, value: trimmed };
+      }
+    } catch {
+      // fall through to the validation error
+    }
+  }
+  return { ok: false, error: `${label} must be an absolute http(s) URL or a site-local path.` };
 }
 
 export function validateContentInput(
@@ -202,8 +227,15 @@ export function validateContentInput(
   if (description.length > MAX_DESCRIPTION) {
     return { ok: false, error: `Description is too long (max ${MAX_DESCRIPTION} chars).` };
   }
-  const url = typeof data.url === "string" ? cleanUrl(data.url) : "";
-  const image = typeof data.image === "string" ? cleanUrl(data.image) : "";
+  const urlCheck = validateUrlField(typeof data.url === "string" ? data.url : "", "URL");
+  if (!urlCheck.ok) return urlCheck;
+  const imageCheck = validateUrlField(
+    typeof data.image === "string" ? data.image : "",
+    "Image URL",
+  );
+  if (!imageCheck.ok) return imageCheck;
+  const url = urlCheck.value;
+  const image = imageCheck.value;
 
   let tags: string[] = [];
   if (data.tags !== undefined) {
@@ -253,6 +285,12 @@ export function validateContentInput(
     } else {
       return { ok: false, error: "Meta must be a JSON object." };
     }
+  }
+
+  if (data.kind === "project" && typeof meta.demo === "string") {
+    const demoCheck = validateUrlField(meta.demo, "Demo URL");
+    if (!demoCheck.ok) return demoCheck;
+    meta = { ...meta, demo: demoCheck.value };
   }
 
   let sort_order = 0;

@@ -114,21 +114,43 @@ export function Nav() {
   const typed = useTypewriter();
   const reduce = useReducedMotion();
   const menuBtnRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const firstLinkRef = useRef<HTMLAnchorElement>(null);
   const lastY = useRef(0);
   const visibleBase = baseLinks.filter((l) => !hiddenSections.has(l.section));
-  const links = [...visibleBase.slice(0, 7), ...dynamicLinks, ...visibleBase.slice(7)];
+  const visibleDynamic = dynamicLinks.filter((l) => !hiddenSections.has(l.href.slice(1)));
+  const links = [...visibleBase.slice(0, 7), ...visibleDynamic, ...visibleBase.slice(7)];
   const activeIdx = links.findIndex((l) => l.href === active);
 
   useEffect(() => {
     if (!open) return;
+    const focusTimer = window.setTimeout(() => firstLinkRef.current?.focus(), 0);
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         setOpen(false);
         menuBtnRef.current?.focus();
+        return;
+      }
+      if (e.key !== "Tab" || !menuRef.current) return;
+      const focusable = Array.from(
+        menuRef.current.querySelectorAll<HTMLElement>("a[href], button:not([disabled])"),
+      );
+      if (focusable.length === 0) return;
+      const first = focusable[0]!;
+      const last = focusable[focusable.length - 1]!;
+      if (e.shiftKey && document.activeElement === first) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault();
+        first.focus();
       }
     };
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    return () => {
+      window.clearTimeout(focusTimer);
+      window.removeEventListener("keydown", onKey);
+    };
   }, [open]);
 
   // Reflect the visibility/dock state of the shell windows (taskbar).
@@ -152,6 +174,22 @@ export function Nav() {
   useEffect(() => {
     lockBodyScroll("mobile-menu", open);
     return () => lockBodyScroll("mobile-menu", false);
+  }, [open]);
+
+  // The mobile drawer is hidden at the lg breakpoint; close it so a stale
+  // open flag can't keep the page scroll-locked with no visible close button.
+  useEffect(() => {
+    if (!open) return;
+    const mq = window.matchMedia("(min-width: 1024px)");
+    const onChange = (e: MediaQueryListEvent) => {
+      if (e.matches) setOpen(false);
+    };
+    mq.addEventListener?.("change", onChange);
+    mq.addListener?.(onChange);
+    return () => {
+      mq.removeEventListener?.("change", onChange);
+      mq.removeListener?.(onChange);
+    };
   }, [open]);
 
   useEffect(() => {
@@ -203,8 +241,10 @@ export function Nav() {
         const data = (await res.json()) as { settings?: Record<string, string> };
         const s = data.settings ?? {};
         const hiddenSecs = new Set<string>();
-        for (const l of baseLinks) {
-          if (s[`section_${l.section}_visible`] === "0") hiddenSecs.add(l.section);
+        const sectionIds = [...baseLinks.map((l) => l.section), "research", "blogs"];
+        for (const section of sectionIds) {
+          if (!("section_" + section + "_visible" in s)) continue;
+          if (s[`section_${section}_visible`] === "0") hiddenSecs.add(section);
         }
         if (!cancelled) setHiddenSections(hiddenSecs);
       })
@@ -385,7 +425,11 @@ export function Nav() {
               className="fixed inset-0 z-40 bg-black/70 backdrop-blur-md lg:hidden"
             />
             <motion.div
+              ref={menuRef}
               id="mobile-menu"
+              role="dialog"
+              aria-modal="true"
+              aria-label="Mobile navigation"
               initial={{ opacity: 0, y: 24, scale: 0.98 }}
               animate={{ opacity: 1, y: 0, scale: 1 }}
               exit={{ opacity: 0, y: 16, scale: 0.98 }}
@@ -404,6 +448,7 @@ export function Nav() {
                   return (
                     <motion.a
                       key={l.href}
+                      ref={i === 0 ? firstLinkRef : undefined}
                       href={l.href}
                       onClick={() => setOpen(false)}
                       initial={{ opacity: 0, x: -18 }}

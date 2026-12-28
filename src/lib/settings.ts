@@ -187,6 +187,41 @@ export function settingDef(key: string): SettingDef | undefined {
 }
 
 const MAX_SETTING_LEN = 2000;
+const MAX_SETTING_URL_LEN = 2048;
+const URL_SETTING_KEYS = new Set([
+  "social_github",
+  "social_linkedin",
+  "social_hashnode",
+  "social_thm",
+  "social_htb",
+  "social_leetcode",
+  "social_credly",
+  "social_x",
+  "footer_repo",
+]);
+
+function hasControlCharacters(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
+function isValidSettingUrl(value: string): boolean {
+  if (hasControlCharacters(value)) return false;
+  const trimmed = value.trim();
+  if (!trimmed) return true;
+  if (trimmed.length > MAX_SETTING_URL_LEN) return false;
+  if (/^\/(?![/\\])/.test(trimmed)) return true;
+  if (!/^https?:\/\//i.test(trimmed)) return false;
+  try {
+    const parsed = new URL(trimmed);
+    return (parsed.protocol === "http:" || parsed.protocol === "https:") && !!parsed.hostname;
+  } catch {
+    return false;
+  }
+}
 
 export function validateSettingValue(
   key: string,
@@ -204,6 +239,9 @@ export function validateSettingValue(
   }
   if (key === "contact_email" && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v.trim())) {
     return { ok: false, error: "Invalid email address." };
+  }
+  if (URL_SETTING_KEYS.has(key) && !isValidSettingUrl(v)) {
+    return { ok: false, error: "Invalid URL. Use an absolute http(s) URL or a site-local path." };
   }
   if (def.type === "list") {
     const lines = v

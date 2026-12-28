@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { Section } from "./Section";
 import { Magnetic } from "./Magnetic";
@@ -37,44 +37,84 @@ const DEFAULT_LINKEDIN = "https://www.linkedin.com/in/divyanshakya966";
 const TURNSTILE_SRC = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
 
 /** Cloudflare Turnstile widget — renders only when a site key is configured. */
-function Turnstile({ siteKey, onToken }: { siteKey: string; onToken: (t: string) => void }) {
+function Turnstile({
+  siteKey,
+  onToken,
+  onError,
+}: {
+  siteKey: string;
+  onToken: (t: string) => void;
+  onError: () => void;
+}) {
   const boxRef = useRef<HTMLDivElement>(null);
   const tokenRef = useRef(onToken);
-  tokenRef.current = onToken;
+  const errorRef = useRef(onError);
+
+  useEffect(() => {
+    tokenRef.current = onToken;
+    errorRef.current = onError;
+  }, [onToken, onError]);
 
   useEffect(() => {
     let widgetId: string | undefined;
     let cancelled = false;
+    let failTimer: ReturnType<typeof setTimeout> | undefined;
+    let probeTimer: ReturnType<typeof setTimeout> | undefined;
+    let script: HTMLScriptElement | null = null;
+    let existing: HTMLScriptElement | null = null;
+
+    const clearTimers = () => {
+      if (failTimer) clearTimeout(failTimer);
+      if (probeTimer) clearTimeout(probeTimer);
+    };
+    const fail = () => {
+      if (cancelled) return;
+      clearTimers();
+      errorRef.current();
+    };
     const renderWidget = () => {
       if (cancelled || !boxRef.current || !window.turnstile || widgetId !== undefined) return;
+      clearTimers();
       widgetId = window.turnstile.render(boxRef.current, {
         sitekey: siteKey,
         theme: "dark",
         size: "compact",
         callback: (t) => tokenRef.current(t),
         "expired-callback": () => tokenRef.current(""),
-        "error-callback": () => tokenRef.current(""),
+        "error-callback": () => {
+          tokenRef.current("");
+          errorRef.current();
+        },
       });
     };
+
     if (window.turnstile) {
       renderWidget();
     } else {
-      const existing = document.querySelector<HTMLScriptElement>(`script[src="${TURNSTILE_SRC}"]`);
+      existing = document.querySelector<HTMLScriptElement>(`script[src="${TURNSTILE_SRC}"]`);
       if (!existing) {
-        const s = document.createElement("script");
-        s.src = TURNSTILE_SRC;
-        s.async = true;
-        s.defer = true;
-        s.onload = renderWidget;
-        document.head.appendChild(s);
+        script = document.createElement("script");
+        script.src = TURNSTILE_SRC;
+        script.async = true;
+        script.defer = true;
+        script.onload = renderWidget;
+        script.onerror = () => {
+          script?.remove();
+          fail();
+        };
+        document.head.appendChild(script);
       } else {
         existing.addEventListener("load", renderWidget, { once: true });
         // Script may already be loaded with render pending.
-        window.setTimeout(renderWidget, 500);
+        probeTimer = setTimeout(renderWidget, 500);
       }
+      failTimer = setTimeout(fail, 10_000);
     }
+
     return () => {
       cancelled = true;
+      clearTimers();
+      existing?.removeEventListener("load", renderWidget);
       try {
         if (widgetId !== undefined) window.turnstile?.remove(widgetId);
       } catch {
@@ -91,6 +131,11 @@ export function Contact() {
   const [copied, setCopied] = useState(false);
   const [captchaToken, setCaptchaToken] = useState("");
   const [captchaKey, setCaptchaKey] = useState(0);
+  const [captchaError, setCaptchaError] = useState(false);
+  const handleCaptchaError = useCallback(() => {
+    setCaptchaToken("");
+    setCaptchaError(true);
+  }, []);
   const { settings } = useSiteSettings();
   const emailRaw = (settings.contact_email ?? "").trim();
   const email = emailRaw.includes("@") ? emailRaw : DEFAULT_EMAIL;
@@ -125,6 +170,10 @@ export function Contact() {
     const form = e.currentTarget;
     const formData = new FormData(form);
 
+    if (turnstileKey && captchaError) {
+      toast.error("The spam check couldn't load. Retry it, then send your message.");
+      return;
+    }
     if (turnstileKey && !captchaToken) {
       toast.error("Please complete the captcha first.");
       return;
@@ -162,9 +211,16 @@ export function Contact() {
 
       form.reset();
       setCaptchaToken("");
+      setCaptchaError(false);
       setCaptchaKey((k) => k + 1);
       toast.success("Message received — I'll get back to you soon.");
     } catch (err) {
+      // Turnstile tokens are single-use; remount so the next attempt gets a
+      // fresh challenge instead of re-posting a spent token.
+      if (turnstileKey) {
+        setCaptchaToken("");
+        setCaptchaKey((k) => k + 1);
+      }
       toast.error(
         err instanceof Error ? err.message : "Couldn't send message. Please try again in a moment.",
       );
@@ -221,7 +277,31 @@ export function Contact() {
             />
             <div className="flex flex-wrap items-center gap-3 pt-2">
               {turnstileKey && (
-                <Turnstile key={captchaKey} siteKey={turnstileKey} onToken={setCaptchaToken} />
+                <Turnstile
+                  key={captchaKey}
+                  siteKey={turnstileKey}
+                  onToken={setCaptchaToken}
+                  onError={handleCaptchaError}
+                />
+              )}
+              {turnstileKey && captchaError && (
+                <div
+                  role="alert"
+                  className="flex items-center gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200"
+                >
+                  Spam check unavailable.
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCaptchaError(false);
+                      setCaptchaToken("");
+                      setCaptchaKey((k) => k + 1);
+                    }}
+                    className="underline hover:text-foreground"
+                  >
+                    Retry
+                  </button>
+                </div>
               )}
               <Magnetic strength={0.25} max={10}>
                 <motion.button

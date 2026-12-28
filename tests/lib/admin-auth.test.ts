@@ -3,6 +3,7 @@ import {
   buildSessionCookie,
   getSessionTokenFromCookie,
   hashPassword,
+  hmacSha256Hex,
   isAllowedAdminOrigin,
   isOtpCode,
   newOtpCode,
@@ -82,6 +83,28 @@ describe("admin-auth", () => {
       headers: { origin: "https://example.com" },
     });
     expect(isAllowedAdminOrigin(sameOriginPost)).toBe(true);
+  });
+
+  it("trusts a present Origin over a same-host Referer", () => {
+    const crossOrigin = new Request("https://example.com/api/admin/items", {
+      method: "POST",
+      headers: {
+        origin: "https://evil.com",
+        referer: "https://example.com/admin",
+      },
+    });
+    expect(isAllowedAdminOrigin(crossOrigin)).toBe(false);
+  });
+
+  it("keyed OTP hashes incorporate both the secret and input", async () => {
+    const a = await hmacSha256Hex("secret-a", "otp:1:123456");
+    const b = await hmacSha256Hex("secret-a", "otp:1:123456");
+    const otherSecret = await hmacSha256Hex("secret-b", "otp:1:123456");
+    const otherCode = await hmacSha256Hex("secret-a", "otp:1:654321");
+    expect(a).toMatch(/^[0-9a-f]{64}$/);
+    expect(b).toBe(a);
+    expect(otherSecret).not.toBe(a);
+    expect(otherCode).not.toBe(a);
   });
 
   it("generates uniform 6-digit codes", () => {

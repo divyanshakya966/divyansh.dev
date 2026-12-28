@@ -1,18 +1,46 @@
-import { useState } from "react";
-import { AnimatePresence, motion } from "motion/react";
+import { useRef, useState } from "react";
+import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { Section } from "./Section";
 import { Reveal } from "./Reveal";
 import { usePublicContent, useSiteSettings } from "@/hooks/use-content";
+import { useInView } from "@/hooks/use-in-view";
 import { isSectionVisible } from "@/lib/settings";
 
 export function Skills() {
   const { items } = usePublicContent("skill");
   const { settings } = useSiteSettings();
   const [active, setActive] = useState(0);
+  const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
+  const tickerRef = useRef<HTMLDivElement>(null);
+  const tickerInView = useInView(tickerRef);
+  const reduce = useReducedMotion();
 
   if (!isSectionVisible(settings, "skills") || items.length === 0) return null;
   const ticker = [...new Set(items.flatMap((g) => g.tags))].slice(0, 24);
-  const current = items[Math.min(active, items.length - 1)]!;
+  const activeIndex = Math.min(active, items.length - 1);
+  const current = items[activeIndex]!;
+
+  const selectTab = (index: number, focus = false) => {
+    const next = (index + items.length) % items.length;
+    setActive(next);
+    if (focus) tabRefs.current[next]?.focus();
+  };
+
+  const onTabKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>, index: number) => {
+    if (e.key === "ArrowDown" || e.key === "ArrowRight") {
+      e.preventDefault();
+      selectTab(index + 1, true);
+    } else if (e.key === "ArrowUp" || e.key === "ArrowLeft") {
+      e.preventDefault();
+      selectTab(index - 1, true);
+    } else if (e.key === "Home") {
+      e.preventDefault();
+      selectTab(0, true);
+    } else if (e.key === "End") {
+      e.preventDefault();
+      selectTab(items.length - 1, true);
+    }
+  };
 
   return (
     <Section
@@ -27,10 +55,14 @@ export function Skills() {
     >
       {ticker.length > 0 && (
         <div
+          ref={tickerRef}
           aria-hidden="true"
           className="relative mb-6 overflow-hidden [mask-image:linear-gradient(to_right,transparent,black_12%,black_88%,transparent)]"
         >
-          <div className="flex w-max gap-2 animate-marquee hover:[animation-play-state:paused]">
+          <div
+            className="flex w-max gap-2 animate-marquee hover:[animation-play-state:paused]"
+            style={tickerInView ? undefined : { animationPlayState: "paused" }}
+          >
             {[...ticker, ...ticker].map((t, i) => (
               <span
                 key={`${t}-${i}`}
@@ -66,13 +98,23 @@ export function Skills() {
               className="flex lg:flex-col gap-1 overflow-x-auto border-b lg:border-b-0 lg:border-r border-white/10 p-2"
             >
               {items.map((g, gi) => {
-                const selected = gi === Math.min(active, items.length - 1);
+                const selected = gi === activeIndex;
+                const tabId = `skill-tab-${gi}`;
+                const panelId = `skill-panel-${gi}`;
                 return (
                   <button
                     key={String(g.id)}
+                    ref={(el) => {
+                      tabRefs.current[gi] = el;
+                    }}
+                    id={tabId}
+                    type="button"
                     role="tab"
                     aria-selected={selected}
+                    aria-controls={panelId}
+                    tabIndex={selected ? 0 : -1}
                     onClick={() => setActive(gi)}
+                    onKeyDown={(e) => onTabKeyDown(e, gi)}
                     className={`group flex shrink-0 items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm transition-colors ${
                       selected
                         ? "bg-white/[0.06] text-foreground"
@@ -100,11 +142,14 @@ export function Skills() {
               <AnimatePresence mode="wait" initial={false}>
                 <motion.div
                   key={String(current.id)}
+                  id={`skill-panel-${activeIndex}`}
                   role="tabpanel"
-                  initial={{ opacity: 0, x: 14 }}
+                  aria-labelledby={`skill-tab-${activeIndex}`}
+                  tabIndex={0}
+                  initial={reduce ? false : { opacity: 0, x: 14 }}
                   animate={{ opacity: 1, x: 0 }}
-                  exit={{ opacity: 0, x: -10 }}
-                  transition={{ duration: 0.22, ease: "easeOut" }}
+                  exit={reduce ? undefined : { opacity: 0, x: -10 }}
+                  transition={reduce ? { duration: 0 } : { duration: 0.22, ease: "easeOut" }}
                 >
                   <div className="font-mono text-[11px] text-muted-foreground">
                     <span className="text-foreground">$</span> ls ~/skills/

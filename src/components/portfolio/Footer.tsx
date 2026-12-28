@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useRef, useSyncExternalStore } from "react";
 import { motion, useReducedMotion, useScroll, useTransform } from "motion/react";
 import { ArrowUp, Github, Linkedin, Mail } from "lucide-react";
 import { Magnetic } from "./Magnetic";
@@ -11,6 +11,8 @@ const DEFAULT_REPO = "https://github.com/divyanshakya966/divyansh.dev";
 const DEFAULT_GITHUB = "https://github.com/divyanshakya966";
 const DEFAULT_LINKEDIN = "https://www.linkedin.com/in/divyanshakya966";
 const DEFAULT_EMAIL = "divyanshakya.dev@gmail.com";
+const subscribeYear = () => () => {};
+const getCurrentYear = () => new Date().getFullYear();
 
 const SITEMAP: { href: string; label: string; section: SectionId }[] = [
   { href: "#about", label: "About", section: "about" },
@@ -59,10 +61,7 @@ function ClockLine() {
 
 export function Footer() {
   const { settings } = useSiteSettings();
-  const [year, setYear] = useState<number | null>(null);
-  useEffect(() => {
-    setYear(new Date().getFullYear());
-  }, []);
+  const year = useSyncExternalStore(subscribeYear, getCurrentYear, getCurrentYear);
   const repo = safeHref(settings.footer_repo ?? "", DEFAULT_REPO) || DEFAULT_REPO;
   const github = safeHref(settings.social_github ?? "", DEFAULT_GITHUB) || DEFAULT_GITHUB;
   const linkedin = safeHref(settings.social_linkedin ?? "", DEFAULT_LINKEDIN) || DEFAULT_LINKEDIN;
@@ -225,6 +224,14 @@ export function Footer() {
                   className="font-mono text-xs text-muted-foreground transition-colors hover:text-foreground"
                 >
                   ~/terminal
+                </button>
+              </li>
+              <li>
+                <button
+                  onClick={() => window.dispatchEvent(new Event("site-boot"))}
+                  className="font-mono text-xs text-muted-foreground transition-colors hover:text-foreground"
+                >
+                  play boot intro
                 </button>
               </li>
             </ul>

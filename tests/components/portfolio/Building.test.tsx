@@ -1,6 +1,10 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi, afterEach } from "vitest";
 import { render, screen } from "@testing-library/react";
 import { Building } from "@/components/portfolio/Building";
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
 
 describe("Building", () => {
   it("renders the section header", () => {
@@ -35,5 +39,48 @@ describe("Building", () => {
     }
     expect(screen.getByText("Top 1%")).toBeInTheDocument();
     expect(screen.getByText("2x")).toBeInTheDocument();
+  });
+
+  it("does not duplicate a learn/now card as the building card", async () => {
+    const items = [
+      {
+        id: 1,
+        kind: "building",
+        title: "Learning only",
+        subtitle: "",
+        description: "",
+        url: "",
+        image: "",
+        tags: [],
+        meta: { card: "learn", lines: ["Thing"] },
+        sort_order: 1,
+        is_visible: true,
+      },
+      {
+        id: 2,
+        kind: "building",
+        title: "Now only",
+        subtitle: "",
+        description: "",
+        url: "",
+        image: "",
+        tags: [],
+        meta: { card: "now", stats: [{ l: "metric", v: "1" }] },
+        sort_order: 2,
+        is_visible: true,
+      },
+    ];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: unknown) =>
+        String(url).includes("/api/content")
+          ? { ok: true, json: async () => ({ items, source: "db" }) }
+          : { ok: true, json: async () => ({ settings: {} }) },
+      ),
+    );
+    render(<Building />);
+    expect(await screen.findByRole("heading", { name: "Learning only" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Now only" })).toBeInTheDocument();
+    expect(screen.getAllByRole("heading", { name: "Learning only" })).toHaveLength(1);
   });
 });

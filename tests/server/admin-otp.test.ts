@@ -78,6 +78,10 @@ describe("step-up OTP via Resend email", () => {
     expect(body.to).toEqual(["owner@example.com"]);
     const match = body.text.match(/(\d{6})/);
     expect(match?.[1]).toBe("123456");
+    // Codes are stored keyed (HMAC), not as an unkeyed SHA-256 of six digits.
+    const stored = db.otps[0]?.code_hash;
+    expect(stored).toMatch(/^[0-9a-f]{64}$/);
+    expect(stored).not.toBe(await (await import("@/lib/admin-auth")).sha256Hex("123456"));
 
     // Immediate re-request is throttled.
     const again = await server.fetch(
@@ -86,6 +90,31 @@ describe("step-up OTP via Resend email", () => {
       {},
     );
     expect(again.status).toBe(429);
+  });
+
+  it("does not consume the hourly quota when email delivery fails", async () => {
+    const db = new FakeD1();
+    const { cookie } = await authed(db, "10.1.0.7");
+    process.env.RESEND_API_KEY = "re_test";
+    process.env.ADMIN_EMAIL = "owner@example.com";
+
+    stubResend(false);
+    const failed = await server.fetch(
+      req("/api/admin/otp/request", { method: "POST", headers: { cookie } }, "10.1.0.7"),
+      { DB: db },
+      {},
+    );
+    expect(failed.status).toBe(502);
+    expect(db.otps).toHaveLength(0);
+
+    stubResend(true);
+    const retry = await server.fetch(
+      req("/api/admin/otp/request", { method: "POST", headers: { cookie } }, "10.1.0.7"),
+      { DB: db },
+      {},
+    );
+    expect(retry.status).toBe(200);
+    expect(db.otps).toHaveLength(1);
   });
 
   it("verify locks after 5 wrong attempts, accepts the right code once", async () => {

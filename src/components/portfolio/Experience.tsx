@@ -55,12 +55,11 @@ export function Experience() {
         <ul className="space-y-8">
           {items.map((it, i) => {
             const meta = it.meta ?? {};
-            const when =
-              typeof meta.when === "string" && meta.when.trim() ? meta.when : it.subtitle;
+            const when = typeof meta.when === "string" ? meta.when.trim() : "";
             const tag =
               typeof meta.tag === "string" && meta.tag.trim()
-                ? meta.tag
-                : (it.tags[0] ?? it.subtitle);
+                ? meta.tag.trim()
+                : (it.tags[0] ?? "");
             const bullets = bulletsOf(it);
             const open = openId === String(it.id);
             return (
@@ -72,13 +71,17 @@ export function Experience() {
                     }`}
                   >
                     <div className="absolute left-4 sm:left-1/2 -translate-x-1/2 top-4 h-3 w-3 rounded-full bg-white ring-4 ring-background shadow-[0_0_16px_oklch(0.97_0_0/0.6)] transition-transform duration-300 group-hover:scale-125" />
-                    <div className="font-mono text-xs text-muted-foreground">
-                      {when} · {tag}
-                    </div>
+                    {(when || tag) && (
+                      <div className="font-mono text-xs text-muted-foreground">
+                        {[when, tag].filter(Boolean).join(" · ")}
+                      </div>
+                    )}
                     <h3 className="mt-1 text-lg font-semibold group-hover:text-white transition-colors">
                       {it.title}
                     </h3>
-                    <div className="text-sm text-muted-foreground">{it.subtitle}</div>
+                    {it.subtitle && (
+                      <div className="text-sm text-muted-foreground">{it.subtitle}</div>
+                    )}
                   </div>
                   <div
                     className={`pl-12 sm:pl-0 ${

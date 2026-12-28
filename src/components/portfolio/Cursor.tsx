@@ -1,8 +1,34 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { motion, useMotionValue, useSpring } from "motion/react";
 import { shapeFromElement, type CursorShape } from "@/lib/cursor";
 
 type HoverKind = "default" | "link" | "hidden";
+
+const POINTER_QUERY = "(pointer: fine)";
+const REDUCED_MOTION_QUERY = "(prefers-reduced-motion: reduce)";
+
+function subscribePointerPreference(onChange: () => void) {
+  if (typeof window === "undefined") return () => {};
+  const queries = [window.matchMedia(POINTER_QUERY), window.matchMedia(REDUCED_MOTION_QUERY)];
+  for (const query of queries) {
+    if (typeof query.addEventListener === "function") query.addEventListener("change", onChange);
+    else query.addListener?.(onChange);
+  }
+  return () => {
+    for (const query of queries) {
+      if (typeof query.removeEventListener === "function")
+        query.removeEventListener("change", onChange);
+      else query.removeListener?.(onChange);
+    }
+  };
+}
+
+function getPointerEnabled() {
+  if (typeof window === "undefined") return false;
+  return (
+    window.matchMedia(POINTER_QUERY).matches && !window.matchMedia(REDUCED_MOTION_QUERY).matches
+  );
+}
 
 /**
  * Simple premium cursor — single pointer, no trailer.
@@ -13,7 +39,7 @@ type HoverKind = "default" | "link" | "hidden";
  * Disabled on touch / coarse pointers / reduced motion.
  */
 export function Cursor() {
-  const [enabled, setEnabled] = useState(false);
+  const enabled = useSyncExternalStore(subscribePointerPreference, getPointerEnabled, () => false);
   const [hover, setHover] = useState<HoverKind>("default");
   const [shape, setShape] = useState<CursorShape>("arrow");
   const [pressed, setPressed] = useState(false);
@@ -26,11 +52,7 @@ export function Cursor() {
   const sy = useSpring(my, { stiffness: 2600, damping: 60, mass: 0.12 });
 
   useEffect(() => {
-    if (typeof window === "undefined") return;
-    const fine = window.matchMedia("(pointer: fine)").matches;
-    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    if (!fine || reduced) return;
-    setEnabled(true);
+    if (!enabled) return;
 
     mx.set(window.innerWidth / 2);
     my.set(window.innerHeight / 2);
@@ -96,7 +118,7 @@ export function Cursor() {
       window.removeEventListener("cursor-force", onForce);
       document.documentElement.classList.remove("custom-cursor");
     };
-  }, [mx, my]);
+  }, [enabled, mx, my]);
 
   if (!enabled) return null;
 

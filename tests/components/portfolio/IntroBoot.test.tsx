@@ -3,52 +3,42 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import { IntroBoot } from "@/components/portfolio/IntroBoot";
 import { setMatchMedia } from "../../setup";
 
-function pressEnter() {
-  act(() => {
-    fireEvent.keyDown(window, { key: "Enter" });
-  });
+function advance(ms: number) {
+  act(() => vi.advanceTimersByTime(ms));
 }
 
 describe("IntroBoot", () => {
-  it("shows the GRUB-style prompt first and does not start booting", () => {
+  it("renders the boot screen immediately without a GRUB prompt", () => {
     render(<IntroBoot onCloseStart={() => {}} onDone={() => {}} />);
-    expect(screen.getByText("divyansh@arch — tty1")).toBeInTheDocument();
-    expect(screen.getByText(/press enter.*any key.*to boot/is)).toBeInTheDocument();
-    expect(screen.getByText("divyansh.dev — secure boot")).toBeInTheDocument();
-    expect(screen.getByText(/auto boot in 8s/i)).toBeInTheDocument();
-    // The boot lines must not type until the user (or countdown) starts.
-    expect(screen.queryByText("boot --user=divyansh")).not.toBeInTheDocument();
-  });
-
-  it("starts the sequence on Enter and boots from 0%", () => {
-    render(<IntroBoot onCloseStart={() => {}} onDone={() => {}} />);
-    pressEnter();
     expect(screen.getByText("divyansh@arch — tty1")).toBeInTheDocument();
     expect(screen.getByText("secure boot")).toBeInTheDocument();
     expect(screen.getByText("0%")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /skip intro/i })).toBeInTheDocument();
+    expect(screen.queryByText(/GNU GRUB/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/auto boot/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/press enter/i)).not.toBeInTheDocument();
   });
 
-  it("types lines one by one and reaches 100%", () => {
+  it("types lines one by one, reaches 100%, and closes", () => {
     vi.useFakeTimers();
     try {
       const onCloseStart = vi.fn();
       const onDone = vi.fn();
       const { container } = render(<IntroBoot onCloseStart={onCloseStart} onDone={onDone} />);
-      pressEnter();
       const bootScreen = container.querySelector("#boot-screen")!;
 
-      for (let i = 0; i < 60; i++) {
-        act(() => vi.advanceTimersByTime(25));
-      }
-      expect(bootScreen.textContent).toContain("boot --user=divyansh");
-
-      const seen = { pct: false };
+      let sawTyped = false;
+      let sawPct = false;
       let guard = 0;
-      while (document.querySelector("#boot-screen") && guard++ < 1500) {
-        act(() => vi.advanceTimersByTime(25));
-        if (bootScreen.textContent!.includes("100%") && !seen.pct) seen.pct = true;
+      while (document.querySelector("#boot-screen") && guard++ < 2000) {
+        advance(25);
+        if (!document.querySelector("#boot-screen")) break;
+        if (bootScreen.textContent!.includes("boot --user=divyansh")) sawTyped = true;
+        if (bootScreen.textContent!.includes("100%")) sawPct = true;
       }
-      expect(seen.pct).toBe(true);
+
+      expect(sawTyped).toBe(true);
+      expect(sawPct).toBe(true);
       expect(onCloseStart).toHaveBeenCalled();
       expect(onDone).toHaveBeenCalled();
       expect(document.querySelector("#boot-screen")).not.toBeInTheDocument();
@@ -73,7 +63,6 @@ describe("IntroBoot", () => {
       const onCloseStart = vi.fn();
       const onDone = vi.fn();
       const { container } = render(<IntroBoot onCloseStart={onCloseStart} onDone={onDone} />);
-      pressEnter();
       // The counter starts at 0% even with reduced motion.
       expect(container.querySelector("#boot-screen")!.textContent).toContain("0%");
       // Lines appear whole (no char-by-char typing) and the counter ramps up to 100%.
@@ -86,76 +75,60 @@ describe("IntroBoot", () => {
           reached = true;
           break;
         }
-        act(() => vi.advanceTimersByTime(25));
+        advance(25);
       }
       expect(reached).toBe(true);
-      // The reduced path closes without the 200ms hold.
-      act(() => vi.advanceTimersByTime(50));
+      advance(100);
       expect(onCloseStart).toHaveBeenCalled();
-      act(() => vi.advanceTimersByTime(750));
+      advance(100);
       expect(onDone).toHaveBeenCalled();
+      expect(document.querySelector("#boot-screen")).not.toBeInTheDocument();
     } finally {
       setMatchMedia({});
       vi.useRealTimers();
     }
   });
 
-  it("auto-boots after the countdown with no keypress", () => {
+  it("can be skipped from the Skip intro button", () => {
     vi.useFakeTimers();
     try {
-      const { container } = render(<IntroBoot onCloseStart={() => {}} onDone={() => {}} />);
-      // Prompt first…
-      expect(container.querySelector("#boot-screen")!.textContent).toContain("secure boot");
-      // Countdown ticks, then boot starts (and keeps typing without input).
-      let guard = 0;
-      let typed = false;
-      while (guard++ < 2400) {
-        act(() => vi.advanceTimersByTime(25));
-        if (container.querySelector("#boot-screen")!.textContent!.includes("0%")) {
-          typed = true;
-          break;
-        }
-      }
-      expect(typed).toBe(true);
-      // Then the first line types — under any motion preference.
-      let wrote = false;
-      let guard2 = 0;
-      while (guard2++ < 400) {
-        const el = container.querySelector("#boot-screen");
-        if (!el) break;
-        if (el.textContent!.includes("boot --user")) {
-          wrote = true;
-          break;
-        }
-        act(() => vi.advanceTimersByTime(25));
-      }
-      expect(wrote).toBe(true);
+      const onCloseStart = vi.fn();
+      const onDone = vi.fn();
+      render(<IntroBoot onCloseStart={onCloseStart} onDone={onDone} />);
+      act(() => {
+        fireEvent.click(screen.getByRole("button", { name: /skip intro/i }));
+      });
+      expect(onCloseStart).toHaveBeenCalledTimes(1);
+      expect(onDone).not.toHaveBeenCalled();
+      advance(200);
+      expect(onDone).toHaveBeenCalledTimes(1);
+      expect(document.querySelector("#boot-screen")).not.toBeInTheDocument();
     } finally {
       vi.useRealTimers();
     }
   });
 
-  it("ignores modifier combos so browser shortcuts survive the prompt", () => {
-    render(<IntroBoot onCloseStart={() => {}} onDone={() => {}} />);
+  it("skips with Escape and ignores other keys", () => {
+    const onCloseStart = vi.fn();
+    render(<IntroBoot onCloseStart={onCloseStart} onDone={() => {}} />);
     act(() => {
+      fireEvent.keyDown(window, { key: "Enter" });
       fireEvent.keyDown(window, { key: "r", metaKey: true });
-      fireEvent.keyDown(window, { key: "c", ctrlKey: true });
       fireEvent.keyDown(window, { key: "Tab" });
       fireEvent.keyDown(window, { key: "F5" });
     });
-    // Still on the prompt: the 0% counter only exists once booting begins.
-    expect(document.querySelector("#boot-screen")!.textContent).not.toContain("0%");
-    // A plain key still starts it.
-    pressEnter();
-    expect(document.querySelector("#boot-screen")!.textContent).toContain("0%");
+    expect(onCloseStart).not.toHaveBeenCalled();
+    act(() => {
+      fireEvent.keyDown(window, { key: "Escape" });
+    });
+    expect(onCloseStart).toHaveBeenCalledTimes(1);
   });
 
-  it("unmounts cleanly without errors mid-prompt and mid-typing", () => {
+  it("unmounts cleanly without errors mid-typing", () => {
     vi.useFakeTimers();
     try {
       const { unmount } = render(<IntroBoot onCloseStart={() => {}} onDone={() => {}} />);
-      pressEnter();
-      act(() => vi.advanceTimersByTime(200));
+      advance(200);
       unmount();
     } finally {
       vi.useRealTimers();

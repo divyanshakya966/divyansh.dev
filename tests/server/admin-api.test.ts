@@ -1,4 +1,4 @@
-import { describe, expect, it, beforeEach } from "vitest";
+import { describe, expect, it, beforeEach, vi } from "vitest";
 import server from "@/server";
 
 import { FakeD1, apiImportSeed, authedCookies, cookieFrom, login, req, seedAdmin } from "./fake-d1";
@@ -152,6 +152,55 @@ describe("admin API with D1", () => {
     // A different IP is still blocked for the same username (per-user bucket).
     const otherIp = await login(db, "divyansh", "wrong-password-long-enough", "10.0.9.10");
     expect(otherIp.status).toBe(429);
+  });
+
+  it("falls back to the in-memory throttle when D1 login-attempt queries fail", async () => {
+    const db = new FakeD1();
+    await seedAdmin(db, "divyansh", "correct-horse-battery-99");
+    const broken = new Proxy(db, {
+      get(target, prop, receiver) {
+        if (prop === "prepare") {
+          return (sql: string) => {
+            if (sql.includes("login_attempts")) {
+              const failing = {
+                bind: () => failing,
+                first: async () => {
+                  throw new Error("no such table: login_attempts");
+                },
+                run: async () => {
+                  throw new Error("no such table: login_attempts");
+                },
+              };
+              return failing;
+            }
+            return target.prepare(sql);
+          };
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+    const attempt = () =>
+      server.fetch(
+        req(
+          "/api/admin/login",
+          {
+            method: "POST",
+            body: JSON.stringify({
+              username: "divyansh",
+              password: "wrong-password-long-enough",
+            }),
+          },
+          "10.0.9.77",
+        ),
+        { DB: broken },
+        {},
+      );
+    for (let i = 0; i < 5; i++) {
+      const r = await attempt();
+      expect(r.status).toBe(401);
+    }
+    const limited = await attempt();
+    expect(limited.status).toBe(429);
   });
 
   it("clears throttling after a successful login", async () => {
@@ -316,13 +365,24 @@ describe("admin API with D1", () => {
     const again = await server.fetch(
       req(
         "/api/admin/seed-import",
-        { method: "POST", body: JSON.stringify({}), headers: auth },
+        { method: "POST", body: JSON.stringify({ kind: "certification" }), headers: auth },
         "10.0.3.1",
       ),
       { DB: db },
       {},
     );
     expect(again.status).toBe(409);
+
+    const missingKind = await server.fetch(
+      req(
+        "/api/admin/seed-import",
+        { method: "POST", body: JSON.stringify({}), headers: auth },
+        "10.0.3.1",
+      ),
+      { DB: db },
+      {},
+    );
+    expect(missingKind.status).toBe(400);
 
     // Admin hides everything -> public respects it (no seed resurrection).
     for (const item of after.items) {
@@ -494,6 +554,28 @@ describe("admin API with D1", () => {
       {},
     );
     expect(badReorder.status).toBe(400);
+
+    const duplicateReorder = await server.fetch(
+      req(
+        "/api/admin/reorder",
+        { method: "POST", body: JSON.stringify({ kind: "blog", ids: [1, 1] }), headers: auth },
+        "10.0.5.1",
+      ),
+      { DB: db },
+      {},
+    );
+    expect(duplicateReorder.status).toBe(400);
+
+    const incompleteReorder = await server.fetch(
+      req(
+        "/api/admin/reorder",
+        { method: "POST", body: JSON.stringify({ kind: "blog", ids: [1] }), headers: auth },
+        "10.0.5.1",
+      ),
+      { DB: db },
+      {},
+    );
+    expect(incompleteReorder.status).toBe(400);
   });
 });
 
@@ -561,6 +643,13 @@ describe("hardening: body caps, encoding guards, security headers", () => {
       const res = await server.fetch(req(path, init, "10.0.8.1"), { DB: db }, {});
       expect(res.headers.get("cache-control"), path).toBe("no-store");
     }
+
+    const adminPage = await server.fetch(
+      req("/admin", { headers: { accept: "text/html" } }, "10.0.8.1"),
+      { DB: db },
+      {},
+    );
+    expect(adminPage.headers.get("cache-control")).toBe("no-store");
   });
 
   it("sends clickjacking/sniffing/CSP/HSTS guards on API responses", async () => {
@@ -815,5 +904,96 @@ describe("full-portfolio control: projects, settings, generalized seeds", () => 
       settings: Record<string, string>;
     };
     expect(restored.settings.section_projects_visible).toBe("1");
+  });
+
+  it("updates multiple settings atomically and validates every key first", async () => {
+    const { db, auth, ipBase } = await authedDb("10.0.6.6");
+    const ok = await server.fetch(
+      req(
+        "/api/admin/settings",
+        {
+          method: "PUT",
+          body: JSON.stringify({
+            updates: { contact_email: "batch@example.com", section_projects_visible: "0" },
+          }),
+          headers: auth,
+        },
+        ipBase,
+      ),
+      { DB: db },
+      {},
+    );
+    expect(ok.status).toBe(200);
+    expect(await ok.json()).toEqual({ ok: true, saved: 2 });
+
+    const saved = (await (await server.fetch(req("/api/settings"), { DB: db }, {})).json()) as {
+      settings: Record<string, string>;
+    };
+    expect(saved.settings.contact_email).toBe("batch@example.com");
+    expect(saved.settings.section_projects_visible).toBe("0");
+
+    const bad = await server.fetch(
+      req(
+        "/api/admin/settings",
+        {
+          method: "PUT",
+          body: JSON.stringify({
+            updates: { contact_email: "not-an-email", section_projects_visible: "1" },
+          }),
+          headers: auth,
+        },
+        ipBase,
+      ),
+      { DB: db },
+      {},
+    );
+    expect(bad.status).toBe(400);
+    const unchanged = (await (await server.fetch(req("/api/settings"), { DB: db }, {})).json()) as {
+      settings: Record<string, string>;
+    };
+    expect(unchanged.settings.contact_email).toBe("batch@example.com");
+    expect(unchanged.settings.section_projects_visible).toBe("0");
+  });
+});
+
+describe("API error boundary", () => {
+  it("returns JSON 500 with no-store for unexpected API failures", async () => {
+    const db = new FakeD1();
+    await seedAdmin(db, "divyansh", "correct-horse-battery-99");
+    const brokenDb = new Proxy(db, {
+      get(target, prop) {
+        if (prop === "prepare") {
+          return (sql: string) => {
+            if (sql.startsWith("INSERT INTO admin_sessions")) {
+              return {
+                bind: () => ({
+                  run: async () => {
+                    throw new Error("simulated D1 failure");
+                  },
+                }),
+              };
+            }
+            return target.prepare(sql);
+          };
+        }
+        const value = Reflect.get(target, prop, target);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+    const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const res = await login(
+        brokenDb as never,
+        "divyansh",
+        "correct-horse-battery-99",
+        "10.0.8.1",
+      );
+      expect(res.status).toBe(500);
+      expect(res.headers.get("content-type")).toContain("application/json");
+      expect(res.headers.get("cache-control")).toContain("no-store");
+      expect(await res.json()).toEqual({ error: "Internal server error." });
+    } finally {
+      spy.mockRestore();
+    }
   });
 });

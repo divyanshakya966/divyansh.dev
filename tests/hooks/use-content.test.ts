@@ -1,6 +1,6 @@
 import { describe, expect, it, vi, afterEach } from "vitest";
 import { renderHook, waitFor } from "@testing-library/react";
-import { usePublicContent } from "@/hooks/use-content";
+import { usePublicContent, useSiteSettings } from "@/hooks/use-content";
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -52,6 +52,29 @@ describe("usePublicContent empty-answer guard", () => {
     const { result } = renderHook(() => usePublicContent("blog"));
     await waitFor(() => expect(result.current.loading).toBe(false));
     expect(result.current.items).toEqual([]);
+  });
+
+  it("deduplicates concurrent content and settings requests across consumers", async () => {
+    const resolvers: ((value: unknown) => void)[] = [];
+    const fetchMock = vi.fn(
+      () =>
+        new Promise((resolve) => {
+          resolvers.push(resolve);
+        }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const first = renderHook(() => usePublicContent("about"));
+    const second = renderHook(() => usePublicContent("about"));
+    const settingsA = renderHook(() => useSiteSettings());
+    const settingsB = renderHook(() => useSiteSettings());
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    resolvers.forEach((resolve) =>
+      resolve({ ok: true, json: async () => ({ items: [], source: "db" }) }),
+    );
+    await waitFor(() => expect(first.result.current.loading).toBe(false));
+    await waitFor(() => expect(second.result.current.loading).toBe(false));
+    await waitFor(() => expect(settingsA.result.current.loading).toBe(false));
+    await waitFor(() => expect(settingsB.result.current.loading).toBe(false));
   });
 
   it("keeps seeds on network failure", async () => {

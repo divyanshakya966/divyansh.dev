@@ -72,7 +72,7 @@ export function Testimonials() {
           </Reveal>
         )}
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-1 xl:grid-cols-2">
-          {rest.slice(0, 4).map((t, i) => (
+          {rest.map((t, i) => (
             <Reveal key={String(t.id)} variant="up" delay={Math.min(i * 0.06, 0.24)}>
               <figure className="group h-full rounded-2xl border border-white/10 bg-white/[0.015] p-5 transition-all duration-300 hover:border-white/20 hover:bg-white/[0.03] hover:-translate-y-0.5">
                 <blockquote className="text-sm text-muted-foreground leading-relaxed line-clamp-4">

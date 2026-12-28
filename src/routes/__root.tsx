@@ -147,10 +147,6 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
     ],
     links: [
       {
-        rel: "canonical",
-        href: site.url,
-      },
-      {
         rel: "manifest",
         href: "/manifest.json",
       },

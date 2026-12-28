@@ -34,6 +34,7 @@ export class FakeD1 {
   otps: Row[] = [];
   messages: Row[] = [];
   loginAttempts: Row[] = [];
+  contactAttempts: Row[] = [];
   seq = 1;
   useq = 1;
   oseq = 1;
@@ -69,6 +70,13 @@ export class FakeD1 {
     if (sql.includes("COUNT(*) AS n FROM login_attempts")) {
       return {
         n: this.loginAttempts.filter(
+          (a) => a.bucket === p[0] && Number(a.created_at) > Number(p[1]),
+        ).length,
+      };
+    }
+    if (sql.includes("COUNT(*) AS n FROM contact_rate_limits")) {
+      return {
+        n: this.contactAttempts.filter(
           (a) => a.bucket === p[0] && Number(a.created_at) > Number(p[1]),
         ).length,
       };
@@ -204,6 +212,16 @@ export class FakeD1 {
       this.loginAttempts.push({ bucket: p[0], created_at: p[1] });
       return { success: true };
     }
+    if (sql.startsWith("INSERT INTO contact_rate_limits")) {
+      this.contactAttempts.push({ bucket: p[0], created_at: p[1] });
+      return { success: true };
+    }
+    if (sql.startsWith("DELETE FROM contact_rate_limits WHERE created_at")) {
+      this.contactAttempts = this.contactAttempts.filter(
+        (a) => Number(a.created_at) > Number(p[0]),
+      );
+      return { success: true };
+    }
     if (sql.startsWith("DELETE FROM login_attempts WHERE created_at")) {
       this.loginAttempts = this.loginAttempts.filter((a) => Number(a.created_at) > Number(p[0]));
       return { success: true };
@@ -275,6 +293,11 @@ export class FakeD1 {
     if (sql.startsWith("DELETE FROM contact_messages WHERE id")) {
       const before = this.messages.length;
       this.messages = this.messages.filter((m) => m.id !== p[0]);
+      return { success: true, meta: { changes: before - this.messages.length } };
+    }
+    if (sql.startsWith("DELETE FROM contact_messages WHERE created_at")) {
+      const before = this.messages.length;
+      this.messages = this.messages.filter((m) => Number(m.created_at) >= Number(p[0]));
       return { success: true, meta: { changes: before - this.messages.length } };
     }
     if (sql.startsWith("INSERT INTO site_settings")) {

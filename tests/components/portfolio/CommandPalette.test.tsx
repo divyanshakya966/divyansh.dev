@@ -32,6 +32,31 @@ describe("CommandPalette window", () => {
     });
   });
 
+  it("exposes combobox/listbox semantics for keyboard result navigation", () => {
+    render(<CommandPalette />);
+    toggleOpen();
+    const input = screen.getByRole("combobox");
+    expect(input).toHaveAttribute("aria-controls", "command-palette-listbox");
+    expect(screen.getByRole("listbox", { name: "Commands and results" })).toBeInTheDocument();
+    expect(screen.getAllByRole("option").length).toBeGreaterThan(0);
+  });
+
+  it("restores focus to the opener when closed", async () => {
+    const opener = document.createElement("button");
+    opener.textContent = "Open palette";
+    document.body.appendChild(opener);
+    opener.focus();
+    render(<CommandPalette />);
+    toggleOpen();
+    const dialog = screen.getByRole("dialog", { name: "Command palette" });
+    expect(dialog).toBeInTheDocument();
+    act(() => {
+      fireEvent.click(screen.getByRole("button", { name: "Close command palette" }));
+    });
+    await waitFor(() => expect(opener).toHaveFocus());
+    opener.remove();
+  });
+
   it("does not close when a click happens inside the window", () => {
     render(<CommandPalette />);
     toggleOpen();

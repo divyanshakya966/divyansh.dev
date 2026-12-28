@@ -183,6 +183,8 @@ function AdminPage() {
   const [importingFile, setImportingFile] = useState(false);
   const [confirmingId, setConfirmingId] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  const formRef = useRef<HTMLFormElement>(null);
+  const titleRef = useRef<HTMLInputElement>(null);
   // Monotonic id so an in-flight items load can't overwrite a newer one.
   const itemsReqId = useRef(0);
 
@@ -243,22 +245,33 @@ function AdminPage() {
     }
   }, []);
 
-  const refreshSettings = useCallback(async (opts?: { resetDraft?: boolean }) => {
-    const resetDraft = opts?.resetDraft ?? true;
-    setLoadingSettings(true);
-    try {
-      const data = await api<{ settings: Record<string, string> }>("/api/admin/settings");
-      const s = data.settings ?? {};
-      setServerSettings(s);
-      // Preserve in-progress edits unless the caller explicitly asks for a
-      // reset; a background refresh must not clobber an unsaved draft.
-      if (resetDraft) setSettingsDraft(s);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Failed to load settings.");
-    } finally {
-      setLoadingSettings(false);
-    }
-  }, []);
+  const refreshSettings = useCallback(
+    async (opts?: { resetDraft?: boolean; syncKeys?: string[] }) => {
+      const resetDraft = opts?.resetDraft ?? true;
+      setLoadingSettings(true);
+      try {
+        const data = await api<{ settings: Record<string, string> }>("/api/admin/settings");
+        const s = data.settings ?? {};
+        setServerSettings(s);
+        // Preserve in-progress edits unless the caller explicitly asks for a
+        // reset; a background refresh must not clobber an unsaved draft.
+        if (resetDraft) setSettingsDraft(s);
+        else if (opts?.syncKeys?.length) {
+          const keys = opts.syncKeys;
+          setSettingsDraft((prev) => {
+            const next = { ...prev };
+            for (const key of keys) next[key] = s[key] ?? "";
+            return next;
+          });
+        }
+      } catch (e) {
+        setError(e instanceof Error ? e.message : "Failed to load settings.");
+      } finally {
+        setLoadingSettings(false);
+      }
+    },
+    [],
+  );
 
   const refreshOtp = useCallback(async () => {
     try {
@@ -297,8 +310,24 @@ function AdminPage() {
   }, [refreshMe, refreshItems, refreshOtp, refreshSettings, refreshStatus]);
 
   useEffect(() => {
-    if (tab === "inbox" && user) refreshInbox();
-  }, [tab, user, refreshInbox]);
+    if (!formOpen) return;
+    const timer = window.setTimeout(() => {
+      titleRef.current?.focus({ preventScroll: true });
+      formRef.current?.scrollIntoView?.({ behavior: "smooth", block: "nearest" });
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [formOpen, editingId]);
+
+  useEffect(() => {
+    if (!otp.verified || !otp.expiresAt) return;
+    const expiresAt = otp.expiresAt;
+    const tick = () => {
+      if (Date.now() >= expiresAt) setOtp({ verified: false, expiresAt: null });
+    };
+    tick();
+    const id = window.setInterval(tick, 1000);
+    return () => window.clearInterval(id);
+  }, [otp.verified, otp.expiresAt]);
 
   const isKindTab = tab !== "settings" && tab !== "inbox";
   const activeKind = isKindTab ? (tab as ContentKind) : null;
@@ -325,6 +354,7 @@ function AdminPage() {
       await refreshItems();
       await refreshSettings();
       await refreshOtp();
+      if (tab === "inbox") await refreshInbox();
       setNotice(`Welcome back, ${data.user.username}. Verify the emailed code to make changes.`);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Login failed.");
@@ -340,10 +370,23 @@ function AdminPage() {
       // already logged out server-side — still clear local state below
     }
     setUser(null);
+    setTab("certification");
     setItems([]);
-    // Never carry session-scoped messages onto the signed-out login form:
-    // a stale "Verified…" notice would mislead (and reveal timing to the
-    // next viewer of this screen).
+    setLoadingItems(false);
+    setMessages([]);
+    setLoadingInbox(false);
+    setConfirmingMsgId(null);
+    setServerSettings({});
+    setSettingsDraft({});
+    setFormOpen(false);
+    setForm(EMPTY_FORM);
+    setEditingId(null);
+    setCurrentPassword("");
+    setNewPassword("");
+    setChangingPw(false);
+    setConfirmingId(null);
+    // Never carry session-scoped state onto the signed-out login form:
+    // stale notices or previously typed credentials must not survive logout.
     setError("");
     setNotice("");
     setOtp({ verified: false, expiresAt: null });
@@ -726,18 +769,21 @@ function AdminPage() {
     setError("");
     setNotice("");
     try {
-      let saved = 0;
+      const updates: Record<string, string> = {};
       for (const def of SETTING_DEFS) {
         const draft = settingsDraft[def.key] ?? "";
-        if (draft !== (serverSettings[def.key] ?? "")) {
-          await api("/api/admin/settings", {
-            method: "PUT",
-            body: JSON.stringify({ key: def.key, value: draft }),
-          });
-          saved++;
-        }
+        if (draft !== (serverSettings[def.key] ?? "")) updates[def.key] = draft;
       }
-      setNotice(saved === 0 ? "No changes to save." : `Saved ${saved} setting(s).`);
+      const count = Object.keys(updates).length;
+      if (count === 0) {
+        setNotice("No changes to save.");
+        return;
+      }
+      const data = await api<{ saved?: number }>("/api/admin/settings", {
+        method: "PUT",
+        body: JSON.stringify({ updates }),
+      });
+      setNotice(`Saved ${data.saved ?? count} setting(s).`);
       await refreshSettings();
     } catch (e) {
       fail(e, "Save failed.");
@@ -750,7 +796,7 @@ function AdminPage() {
     setError("");
     try {
       await api(`/api/admin/settings/${encodeURIComponent(key)}`, { method: "DELETE" });
-      await refreshSettings({ resetDraft: false });
+      await refreshSettings({ resetDraft: false, syncKeys: [key] });
       setNotice("Setting reset to default.");
     } catch (e) {
       fail(e, "Reset failed.");
@@ -860,6 +906,13 @@ function AdminPage() {
   }
 
   const activeTab = TABS.find((t) => t.kind === tab)!;
+  const selectTab = (next: Tab) => {
+    setTab(next);
+    setFormOpen(false);
+    setError("");
+    setNotice("");
+    if (next === "inbox" && user) void refreshInbox();
+  };
   const showSeedImport = Boolean(
     isKindTab &&
     activeKind &&
@@ -964,7 +1017,7 @@ function AdminPage() {
           </div>
         )}
 
-        {error && (
+        {error && !formOpen && (
           <div
             role="alert"
             className="mt-4 rounded-xl border border-red-500/30 bg-red-500/10 p-3 text-sm text-red-200"
@@ -996,13 +1049,29 @@ function AdminPage() {
           {TABS.map((t) => (
             <button
               key={t.kind}
+              id={`admin-tab-${t.kind}`}
               role="tab"
               aria-selected={tab === t.kind}
-              onClick={() => {
-                setTab(t.kind);
-                setFormOpen(false);
-                setError("");
-                setNotice("");
+              aria-controls="admin-tabpanel"
+              tabIndex={tab === t.kind ? 0 : -1}
+              onClick={() => selectTab(t.kind)}
+              onKeyDown={(event) => {
+                const index = TABS.findIndex((candidate) => candidate.kind === tab);
+                const nextIndex =
+                  event.key === "ArrowRight"
+                    ? (index + 1) % TABS.length
+                    : event.key === "ArrowLeft"
+                      ? (index - 1 + TABS.length) % TABS.length
+                      : event.key === "Home"
+                        ? 0
+                        : event.key === "End"
+                          ? TABS.length - 1
+                          : -1;
+                if (nextIndex === -1) return;
+                event.preventDefault();
+                const nextKind = TABS[nextIndex].kind;
+                selectTab(nextKind);
+                document.getElementById(`admin-tab-${nextKind}`)?.focus();
               }}
               className={`rounded-lg px-4 py-2 text-sm font-medium transition-colors ${
                 tab === t.kind
@@ -1017,7 +1086,12 @@ function AdminPage() {
         <p className="mt-2 text-xs font-mono text-muted-foreground">{activeTab.hint}</p>
 
         {tab === "inbox" ? (
-          <div className="mt-4 glass rounded-2xl p-4 sm:p-6">
+          <div
+            id="admin-tabpanel"
+            role="tabpanel"
+            aria-labelledby={`admin-tab-${tab}`}
+            className="mt-4 glass rounded-2xl p-4 sm:p-6"
+          >
             <div className="flex items-center justify-between gap-3">
               <h2 className="font-semibold">
                 Inbox{" "}
@@ -1076,7 +1150,12 @@ function AdminPage() {
             )}
           </div>
         ) : tab === "settings" ? (
-          <div className="mt-4 glass rounded-2xl p-4 sm:p-6">
+          <div
+            id="admin-tabpanel"
+            role="tabpanel"
+            aria-labelledby={`admin-tab-${tab}`}
+            className="mt-4 glass rounded-2xl p-4 sm:p-6"
+          >
             <div className="flex items-center justify-between gap-3">
               <h2 className="font-semibold">Site settings</h2>
               <button
@@ -1120,6 +1199,7 @@ function AdminPage() {
                       {def.type === "boolean" ? (
                         <label className="mt-1.5 flex items-center gap-2">
                           <input
+                            id={`setting-${def.key}`}
                             type="checkbox"
                             checked={val !== "0"}
                             onChange={(e) =>
@@ -1171,7 +1251,12 @@ function AdminPage() {
             )}
           </div>
         ) : (
-          <div className="mt-4 glass rounded-2xl p-4 sm:p-6">
+          <div
+            id="admin-tabpanel"
+            role="tabpanel"
+            aria-labelledby={`admin-tab-${tab}`}
+            className="mt-4 glass rounded-2xl p-4 sm:p-6"
+          >
             <div className="flex flex-wrap items-center justify-between gap-3">
               <h2 className="font-semibold">
                 {activeTab.label}{" "}
@@ -1356,18 +1441,28 @@ function AdminPage() {
 
             {formOpen && activeKind && (
               <form
+                ref={formRef}
                 onSubmit={handleSave}
                 className="mt-4 rounded-xl border border-border p-4 space-y-3 bg-background/40"
               >
                 <h3 className="font-semibold text-sm">
                   {editingId === null ? `Add ${activeTab.label.toLowerCase()}` : "Edit item"}
                 </h3>
+                {error && (
+                  <div
+                    role="alert"
+                    className="rounded-lg border border-red-500/30 bg-red-500/10 p-2.5 text-sm text-red-200"
+                  >
+                    {error}
+                  </div>
+                )}
                 <div className="grid sm:grid-cols-2 gap-3">
                   <label className="block sm:col-span-2">
                     <span className="text-xs font-mono uppercase tracking-widest text-muted-foreground">
                       Title *
                     </span>
                     <input
+                      ref={titleRef}
                       value={form.title}
                       onChange={(e) => setForm({ ...form, title: e.target.value })}
                       required

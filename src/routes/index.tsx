@@ -1,5 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useState } from "react";
 import { Toaster } from "@/components/ui/sonner";
 import { Nav } from "@/components/portfolio/Nav";
 import { AnalyticsBeacon } from "@/components/portfolio/AnalyticsBeacon";
@@ -48,60 +48,38 @@ export const Route = createFileRoute("/")({
       { name: "twitter:image", content: site.url + site.image },
       { name: "twitter:image:alt", content: site.imageAlt },
     ],
+    links: [{ rel: "canonical", href: site.url }],
   }),
   component: Index,
 });
 
-// Runs before paint on the client (repeats never flash the boot screen);
-// passive effect on the server, where layout effects don't run.
-const useBeforePaint = typeof window !== "undefined" ? useLayoutEffect : useEffect;
-
 function Index() {
   useHireMeEgg();
-  const [bootClosing, setBootClosing] = useState(false);
-  const [bootDone, setBootDone] = useState(false);
-  const handleBootCloseStart = useCallback(() => setBootClosing(true), []);
+  // The boot intro is opt-in (terminal `reboot`, footer, or command palette)
+  // and never blocks the initial page load.
+  const [introOpen, setIntroOpen] = useState(false);
+  const [introClosing, setIntroClosing] = useState(false);
+  const [introRun, setIntroRun] = useState(0);
+  const handleBootCloseStart = useCallback(() => setIntroClosing(true), []);
   const handleBootDone = useCallback(() => {
-    try {
-      window.sessionStorage.setItem("ds-boot-seen", "1");
-    } catch {
-      // ignore storage failures
-    }
-    setBootDone(true);
+    setIntroOpen(false);
+    setIntroClosing(true);
   }, []);
 
-  // Play the boot animation once per session; skip it on reloads/back-nav.
-  // Checked before paint so reloads never flash the boot screen.
-  useBeforePaint(() => {
-    let seen = false;
-    try {
-      seen = window.sessionStorage.getItem("ds-boot-seen") === "1";
-    } catch {
-      // ignore storage failures
-    }
-    if (seen) {
-      setBootClosing(true);
-      setBootDone(true);
-    }
-  }, []);
+  useReveal();
 
-  // Reveals must wait for the boot fade — otherwise they play unseen behind it.
-  useReveal(bootDone);
-
-  // The terminal's `reboot` command replays this boot sequence: clear the
-  // seen flag and remount the GRUB prompt.
   useEffect(() => {
-    const onReboot = () => {
-      try {
-        window.sessionStorage.removeItem("ds-boot-seen");
-      } catch {
-        // ignore storage failures
-      }
-      setBootClosing(false);
-      setBootDone(false);
+    const startBoot = () => {
+      setIntroClosing(false);
+      setIntroRun((n) => n + 1);
+      setIntroOpen(true);
     };
-    window.addEventListener("site-reboot", onReboot);
-    return () => window.removeEventListener("site-reboot", onReboot);
+    window.addEventListener("site-boot", startBoot);
+    window.addEventListener("site-reboot", startBoot);
+    return () => {
+      window.removeEventListener("site-boot", startBoot);
+      window.removeEventListener("site-reboot", startBoot);
+    };
   }, []);
   return (
     <main id="main-content" tabIndex={-1} className="relative min-h-screen outline-none">
@@ -113,11 +91,13 @@ function Index() {
         <CommandPalette />
       </Suspense>
       <Terminal />
-      {!bootDone && <IntroBoot onCloseStart={handleBootCloseStart} onDone={handleBootDone} />}
-      {bootDone && <Nav />}
+      {introOpen && (
+        <IntroBoot key={introRun} onCloseStart={handleBootCloseStart} onDone={handleBootDone} />
+      )}
+      <Nav />
       <SocialPanel />
       <RightPanel />
-      <Hero booted={bootClosing} />
+      <Hero booted={!introOpen || introClosing} />
       <About />
       <Skills />
       <Projects />

@@ -16,6 +16,7 @@ import { toast } from "sonner";
 import { useKindPresence, useSiteSettings } from "@/hooks/use-content";
 import { NAV_OFFSET, useWindowManager } from "@/hooks/use-window-manager";
 import { ResizeHandles } from "@/components/portfolio/ResizeHandles";
+import { trapTabKey } from "@/lib/focus-trap";
 import { isSectionVisible, type SectionId } from "@/lib/settings";
 import { safeHref } from "@/lib/utils";
 
@@ -29,6 +30,7 @@ type Action = {
   /** Extra searchable text (not displayed). */
   search?: string;
   icon: typeof ArrowUpRight;
+  section?: SectionId;
   run: () => void;
 };
 
@@ -76,11 +78,12 @@ const KIND_LABEL: Record<ContentKind, string> = {
 const CONDITIONAL_LINKS: {
   href: string;
   label: string;
+  section: SectionId;
   kind: "research" | "blog" | "testimonial";
 }[] = [
-  { href: "#research", label: "Research", kind: "research" },
-  { href: "#blogs", label: "Blogs", kind: "blog" },
-  { href: "#testimonials", label: "Kind words", kind: "testimonial" },
+  { href: "#research", label: "Research", section: "research", kind: "research" },
+  { href: "#blogs", label: "Blogs", section: "blogs", kind: "blog" },
+  { href: "#testimonials", label: "Kind words", section: "testimonials", kind: "testimonial" },
 ];
 
 function go(href: string) {
@@ -122,8 +125,8 @@ export function CommandPalette() {
   );
   const conditionalLinks = useMemo(() => {
     const live = { research: researchLive, blog: blogsLive, testimonial: testimonialsLive };
-    return CONDITIONAL_LINKS.filter((l) => live[l.kind]);
-  }, [researchLive, blogsLive, testimonialsLive]);
+    return CONDITIONAL_LINKS.filter((l) => isSectionVisible(settings, l.section) && live[l.kind]);
+  }, [settings, researchLive, blogsLive, testimonialsLive]);
 
   // Full-text index across all public content, loaded lazily on first open
   // (responses are browser-cached; capped so the palette stays instant).
@@ -144,19 +147,23 @@ export function CommandPalette() {
             const data = (await res.json()) as { items?: ContentItem[] };
             if (!Array.isArray(data.items)) return;
             for (const item of data.items.slice(0, 12)) {
-              const absolute = /^https?:\/\//i.test(item.url ?? "");
+              const href = safeHref(item.url ?? "");
+              const section = KIND_SECTION[kind] as SectionId;
               out.push({
                 id: `content-${kind}-${String(item.id)}`,
                 group: KIND_LABEL[kind],
                 label: item.title,
-                hint: item.subtitle || `#${KIND_SECTION[kind]}`,
+                hint: item.subtitle || `#${section}`,
                 search: [item.subtitle, item.description, (item.tags ?? []).join(" ")]
                   .filter(Boolean)
                   .join(" "),
                 icon: ArrowUpRight,
+                section,
                 run: () => {
-                  if (absolute) window.open(item.url, "_blank", "noopener");
-                  else go(`#${KIND_SECTION[kind]}`);
+                  if (!href) go(`#${section}`);
+                  else if (/^https?:\/\//i.test(href))
+                    window.open(href, "_blank", "noopener,noreferrer");
+                  else window.location.href = href;
                 },
               });
             }
@@ -176,6 +183,10 @@ export function CommandPalette() {
       const mod = e.metaKey || e.ctrlKey;
       if (mod && e.key.toLowerCase() === "k") {
         e.preventDefault();
+        if (!open) {
+          setQ("");
+          setIdx(0);
+        }
         toggle();
       } else if (e.key === "Escape" && open && isFocused) {
         minimize();
@@ -189,15 +200,26 @@ export function CommandPalette() {
   }, [open, isFocused, minimize, toggle]);
 
   useEffect(() => {
-    let focusTimer: ReturnType<typeof setTimeout> | undefined;
-    if (open) {
+    const reset = () => {
       setQ("");
       setIdx(0);
-      focusTimer = setTimeout(() => inputRef.current?.focus(), 30);
-    }
-    return () => {
-      if (focusTimer) clearTimeout(focusTimer);
     };
+    const onOpen = () => reset();
+    const onToggle = () => {
+      if (!open) reset();
+    };
+    window.addEventListener("open-command-palette", onOpen);
+    window.addEventListener("toggle-command-palette", onToggle);
+    return () => {
+      window.removeEventListener("open-command-palette", onOpen);
+      window.removeEventListener("toggle-command-palette", onToggle);
+    };
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    const focusTimer = setTimeout(() => inputRef.current?.focus(), 30);
+    return () => clearTimeout(focusTimer);
   }, [open]);
 
   // Restoring should hand focus back to the search input.
@@ -243,14 +265,14 @@ export function CommandPalette() {
         group: "Actions",
         label: "Open GitHub",
         icon: Github,
-        run: () => window.open(github, "_blank"),
+        run: () => window.open(github, "_blank", "noopener,noreferrer"),
       },
       {
         id: "linkedin",
         group: "Actions",
         label: "Open LinkedIn",
         icon: Linkedin,
-        run: () => window.open(linkedin, "_blank"),
+        run: () => window.open(linkedin, "_blank", "noopener,noreferrer"),
       },
       {
         id: "mail",
@@ -277,9 +299,17 @@ export function CommandPalette() {
         icon: Terminal,
         run: () => window.dispatchEvent(new Event("open-terminal")),
       },
-      ...contentActions,
+      {
+        id: "boot-intro",
+        group: "Actions",
+        label: "Play boot intro",
+        hint: "brief · skippable",
+        icon: Terminal,
+        run: () => window.dispatchEvent(new Event("site-boot")),
+      },
+      ...contentActions.filter((a) => !a.section || isSectionVisible(settings, a.section)),
     ],
-    [visibleLinks, conditionalLinks, contentActions, email, github, linkedin],
+    [visibleLinks, conditionalLinks, contentActions, settings, email, github, linkedin],
   );
 
   const filtered = useMemo(() => {
@@ -294,7 +324,11 @@ export function CommandPalette() {
     );
   }, [actions, q]);
 
-  useEffect(() => setIdx(0), [q]);
+  useEffect(() => {
+    if (!open) return;
+    const active = document.getElementById(`command-palette-option-${idx}`);
+    active?.scrollIntoView?.({ block: "nearest" });
+  }, [idx, q, open, filtered.length]);
 
   const runAt = (i: number) => {
     const a = filtered[i];
@@ -338,6 +372,7 @@ export function CommandPalette() {
             }`}
             onMouseDown={focus}
             onClick={(e) => e.stopPropagation()}
+            onKeyDown={(e) => trapTabKey(e, e.currentTarget)}
           >
             <div
               onPointerDown={startDrag}
@@ -379,8 +414,18 @@ export function CommandPalette() {
               <Terminal size={14} className="text-muted-foreground" />
               <input
                 ref={inputRef}
+                role="combobox"
+                aria-expanded="true"
+                aria-controls="command-palette-listbox"
+                aria-autocomplete="list"
+                aria-activedescendant={
+                  filtered.length > 0 ? `command-palette-option-${idx}` : undefined
+                }
                 value={q}
-                onChange={(e) => setQ(e.target.value)}
+                onChange={(e) => {
+                  setQ(e.target.value);
+                  setIdx(0);
+                }}
                 onKeyDown={(e) => {
                   if (e.key === "ArrowDown") {
                     e.preventDefault();
@@ -399,7 +444,12 @@ export function CommandPalette() {
                 ESC
               </kbd>
             </div>
-            <div className="min-h-0 flex-1 overflow-y-auto p-2">
+            <div
+              id="command-palette-listbox"
+              role="listbox"
+              aria-label="Commands and results"
+              className="min-h-0 flex-1 overflow-y-auto p-2"
+            >
               {filtered.length === 0 && (
                 <div className="px-3 py-8 text-center font-mono text-xs text-muted-foreground">
                   No matches for “{q}” — try ~/projects
@@ -411,6 +461,9 @@ export function CommandPalette() {
                 return (
                   <button
                     key={a.id}
+                    id={`command-palette-option-${i}`}
+                    role="option"
+                    aria-selected={active}
                     onMouseEnter={() => setIdx(i)}
                     onClick={() => runAt(i)}
                     className={`flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm transition-colors ${

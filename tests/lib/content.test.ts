@@ -89,20 +89,26 @@ describe("content model", () => {
     expect(validateContentInput({ kind: "blog", title: "t", sort_order: "NaN" }).ok).toBe(false);
   });
 
-  it("strips protocol-relative and backslash URL tricks", () => {
-    const res = validateContentInput({
-      kind: "blog",
-      title: "t",
-      url: "//evil.com/x",
-      image: "/\\evil.com/x",
-    });
-    expect(res.ok).toBe(true);
-    if (res.ok) {
-      expect(res.value.url).toBe("");
-      expect(res.value.image).toBe("");
+  it("rejects unsafe URLs and accepts http(s)/site-local URLs", () => {
+    for (const bad of [
+      "//evil.com/x",
+      "/\\evil.com/x",
+      "javascript:alert(1)",
+      "data:text/html,x",
+      "https://example.com/\nnext",
+      `https://example.com/${"x".repeat(2050)}`,
+    ]) {
+      expect(validateContentInput({ kind: "blog", title: "t", url: bad }).ok).toBe(false);
+      expect(validateContentInput({ kind: "blog", title: "t", image: bad }).ok).toBe(false);
     }
     const okPath = validateContentInput({ kind: "blog", title: "t", url: "/local/x" });
     expect(okPath.ok && okPath.value.url).toBe("/local/x");
+    const badDemo = validateContentInput({
+      kind: "project",
+      title: "t",
+      meta: { demo: "javascript:alert(1)" },
+    });
+    expect(badDemo.ok).toBe(false);
   });
 
   it("rejects over-long fields instead of silently truncating", () => {

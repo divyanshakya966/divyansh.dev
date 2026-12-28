@@ -40,6 +40,29 @@ describe("Skills", () => {
     expect(await screen.findAllByText("TryHackMe")).not.toHaveLength(0);
   });
 
+  it("supports arrow, Home, and End keyboard navigation across tabs", async () => {
+    const { default: userEvent } = await import("@testing-library/user-event");
+    const user = userEvent.setup();
+    render(<Skills />);
+    const first = screen.getByRole("tab", { name: /Languages/ });
+    const last = screen.getByRole("tab", { name: /Security/ });
+    first.focus();
+    await user.keyboard("{ArrowRight}");
+    expect(screen.getByRole("tab", { name: /Web & Backend/ })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    await user.keyboard("{End}");
+    expect(last).toHaveAttribute("aria-selected", "true");
+    expect(last).toHaveFocus();
+    await user.keyboard("{Home}");
+    expect(first).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("tabpanel")).toHaveAttribute(
+      "aria-labelledby",
+      first.getAttribute("id")!,
+    );
+  });
+
   it("renders sample skills from every group", () => {
     render(<Skills />);
     SAMPLE_SKILLS.forEach((skill) => expect(screen.getAllByText(skill).length).toBeGreaterThan(0));

@@ -1,22 +1,57 @@
 import { createFileRoute } from "@tanstack/react-router";
+import { useEffect } from "react";
 import { ArrowLeft, ExternalLink } from "lucide-react";
 import { usePublicContent } from "@/hooks/use-content";
-import { isContentKind } from "@/lib/content";
 import { site } from "@/lib/site";
 import { safeHref } from "@/lib/utils";
 
 export const Route = createFileRoute("/reading/$kind/$itemId")({
-  head: ({ params }) => ({
-    meta: [{ title: `Reading | ${site.name}` }, { name: "robots", content: "noindex, follow" }],
-  }),
+  head: ({ params }) => {
+    const canonical = `${site.url}/reading/${encodeURIComponent(params.kind)}/${encodeURIComponent(params.itemId)}`;
+    return {
+      meta: [
+        { title: `Reading | ${site.name}` },
+        {
+          name: "description",
+          content: `Research notes and writing by ${site.name}.`,
+        },
+        { name: "robots", content: "index, follow" },
+        { property: "og:title", content: `Reading | ${site.name}` },
+        { property: "og:description", content: `Research notes and writing by ${site.name}.` },
+        { property: "og:url", content: canonical },
+        { property: "og:type", content: "article" },
+      ],
+      links: [{ rel: "canonical", href: canonical }],
+    };
+  },
   component: ReaderPage,
 });
 
 function ReaderPage() {
   const { kind, itemId } = Route.useParams();
-  const validKind = isContentKind(kind) && (kind === "research" || kind === "blog") ? kind : null;
+  const validKind = kind === "research" || kind === "blog" ? kind : null;
   const { items, loading } = usePublicContent((validKind ?? "blog") as "research" | "blog");
   const item = validKind ? items.find((i) => String(i.id) === itemId) : undefined;
+
+  useEffect(() => {
+    if (!item) return;
+    const previousTitle = document.title;
+    document.title = `${item.title} | ${site.name}`;
+    return () => {
+      document.title = previousTitle;
+    };
+  }, [item]);
+
+  useEffect(() => {
+    if (loading) return;
+    const meta = document.querySelector<HTMLMetaElement>('meta[name="robots"]');
+    if (!meta) return;
+    const previous = meta.content;
+    meta.content = item ? "index, follow" : "noindex, follow";
+    return () => {
+      meta.content = previous;
+    };
+  }, [item, loading]);
 
   return (
     <main className="relative min-h-screen bg-background text-foreground">
@@ -38,6 +73,19 @@ function ReaderPage() {
           </div>
         ) : (
           <article className="mt-8">
+            <script
+              type="application/ld+json"
+              dangerouslySetInnerHTML={{
+                __html: JSON.stringify({
+                  "@context": "https://schema.org",
+                  "@type": "Article",
+                  headline: item.title,
+                  description: item.description,
+                  author: { "@type": "Person", name: site.name, url: site.url },
+                  mainEntityOfPage: `${site.url}/reading/${validKind}/${encodeURIComponent(String(item.id))}`,
+                }),
+              }}
+            />
             <div className="font-mono text-xs uppercase tracking-[0.2em] text-muted-foreground">
               {validKind === "research" ? "Research" : "Notes"} · {item.subtitle || "divyansh.dev"}
             </div>

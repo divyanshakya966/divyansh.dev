@@ -85,6 +85,41 @@ describe("Nav", () => {
     expect(btn).toHaveAttribute("aria-expanded", "false");
   });
 
+  it("closes the mobile menu when the viewport crosses to desktop width", async () => {
+    const user = userEvent.setup();
+    const listeners = new Set<(e: MediaQueryListEvent) => void>();
+    const mq = {
+      matches: false,
+      media: "(min-width: 1024px)",
+      addEventListener: (_type: string, cb: (e: MediaQueryListEvent) => void) => listeners.add(cb),
+      removeEventListener: (_type: string, cb: (e: MediaQueryListEvent) => void) =>
+        listeners.delete(cb),
+      addListener: () => {},
+      removeListener: () => {},
+    } as unknown as MediaQueryList;
+    vi.spyOn(window, "matchMedia").mockReturnValue(mq);
+    render(<Nav />);
+    const btn = screen.getByRole("button", { name: "Menu" });
+    await user.click(btn);
+    expect(btn).toHaveAttribute("aria-expanded", "true");
+    act(() => {
+      listeners.forEach((cb) => cb({ matches: true } as MediaQueryListEvent));
+    });
+    expect(btn).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it("moves focus into the mobile menu and restores it on Escape", async () => {
+    const user = userEvent.setup();
+    render(<Nav />);
+    const btn = screen.getByRole("button", { name: "Menu" });
+    await user.click(btn);
+    const menu = within(document.getElementById("mobile-menu")!);
+    const firstLink = menu.getByRole("link", { name: "About" });
+    await waitFor(() => expect(firstLink).toHaveFocus());
+    await user.keyboard("{Escape}");
+    expect(btn).toHaveFocus();
+  });
+
   it("closes the mobile menu with the Escape key", async () => {
     const user = userEvent.setup();
     render(<Nav />);

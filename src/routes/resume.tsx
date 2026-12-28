@@ -1,5 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { useEffect, useState } from "react";
+import { useSyncExternalStore } from "react";
 import { ArrowLeft, Printer } from "lucide-react";
 import { usePublicContent, useSiteSettings } from "@/hooks/use-content";
 import { isSectionVisible } from "@/lib/settings";
@@ -15,10 +15,19 @@ export const Route = createFileRoute("/resume")({
         content: `Resume of ${site.name} — rendered from live portfolio data.`,
       },
       { name: "robots", content: "noindex, follow" },
+      { property: "og:title", content: `Resume | ${site.name}` },
+      { property: "og:description", content: `Resume of ${site.name}.` },
+      { property: "og:url", content: `${site.url}/resume` },
+      { property: "og:type", content: "profile" },
     ],
+    links: [{ rel: "canonical", href: `${site.url}/resume` }],
   }),
   component: ResumePage,
 });
+
+const subscribeDate = () => () => {};
+const getGeneratedDate = () => new Date().toLocaleDateString();
+const getServerGeneratedDate = () => "";
 
 function Block({ title, children }: { title: string; children: React.ReactNode }) {
   return (
@@ -38,10 +47,7 @@ function ResumePage() {
   const { items: skills } = usePublicContent("skill");
   const { items: certs } = usePublicContent("certification");
   // Client-only so the generated date can't mismatch between SSR and hydration.
-  const [generated, setGenerated] = useState("");
-  useEffect(() => {
-    setGenerated(new Date().toLocaleDateString());
-  }, []);
+  const generated = useSyncExternalStore(subscribeDate, getGeneratedDate, getServerGeneratedDate);
 
   const emailRaw = (settings.contact_email ?? "").trim();
   const email = emailRaw.includes("@") ? emailRaw : "divyanshakya.dev@gmail.com";
@@ -84,7 +90,7 @@ function ResumePage() {
           <Block title="Experience">
             {experience.map((it) => {
               const meta = it.meta ?? {};
-              const when = typeof meta.when === "string" ? meta.when : it.subtitle;
+              const when = typeof meta.when === "string" ? meta.when.trim() : "";
               const bullets = Array.isArray(meta.bullets)
                 ? meta.bullets.filter((b): b is string => typeof b === "string")
                 : [];
@@ -92,9 +98,13 @@ function ResumePage() {
                 <div key={String(it.id)}>
                   <div className="flex flex-wrap items-baseline justify-between gap-2">
                     <h3 className="font-semibold">{it.title}</h3>
-                    <span className="font-mono text-xs text-muted-foreground">{when}</span>
+                    {when && (
+                      <span className="font-mono text-xs text-muted-foreground">{when}</span>
+                    )}
                   </div>
-                  <div className="text-sm text-muted-foreground">{it.subtitle}</div>
+                  {it.subtitle && (
+                    <div className="text-sm text-muted-foreground">{it.subtitle}</div>
+                  )}
                   <p className="mt-1 text-sm leading-relaxed">{it.description}</p>
                   {bullets.length > 0 && (
                     <ul className="mt-1.5 list-disc pl-5 text-sm leading-relaxed">

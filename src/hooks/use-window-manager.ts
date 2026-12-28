@@ -170,6 +170,25 @@ export function useWindowManager(id: WindowId) {
     stateRef.current = state;
   }, [state]);
 
+  // Remember what had focus before a window opened and hand it back when the
+  // window closes or minimizes, so keyboard users don't restart from the top.
+  const returnFocusRef = useRef<HTMLElement | null>(null);
+  const prevVisibleRef = useRef(false);
+  useEffect(() => {
+    const visible = state === "restored" || state === "maximized";
+    const wasVisible = prevVisibleRef.current;
+    if (!wasVisible && visible) {
+      const active = document.activeElement;
+      returnFocusRef.current =
+        active instanceof HTMLElement && active !== document.body ? active : null;
+    } else if (wasVisible && !visible) {
+      const target = returnFocusRef.current;
+      returnFocusRef.current = null;
+      if (target && document.contains(target)) target.focus();
+    }
+    prevVisibleRef.current = visible;
+  }, [state]);
+
   const setRect = useCallback((next: Rect | ((r: Rect) => Rect)) => {
     setRectState((r) => clampRect(typeof next === "function" ? next(r) : next));
   }, []);

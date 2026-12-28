@@ -30,6 +30,7 @@ import {
   getGrantTokenFromCookie,
   getSessionTokenFromCookie,
   hashPassword,
+  hmacSha256Hex,
   isAllowedAdminOrigin,
   isOtpCode,
   isSecureRequest,
@@ -78,10 +79,12 @@ type WorkerEnv = {
   CONTACT_TO_EMAIL?: string;
   CONTACT_RATE_LIMIT_MAX?: string;
   CONTACT_RATE_LIMIT_WINDOW_MS?: string;
+  CONTACT_RETENTION_DAYS?: string;
   ADMIN_USERNAME?: string;
   ADMIN_PASSWORD_HASH?: string;
   ADMIN_PASSWORD_SALT?: string;
   ADMIN_EMAIL?: string;
+  ADMIN_OTP_SECRET?: string;
   TURNSTILE_SECRET_KEY?: string;
   // Opt-in only: enables the no-D1 in-memory fallback (seeds + env admin +
   // waived step-up) for local dev. Must stay unset in production so a missing
@@ -114,6 +117,9 @@ const DEFAULT_TO_EMAIL = "divyanshakya.dev@gmail.com";
 const DEFAULT_FROM_EMAIL = "onboarding@resend.dev";
 const DEFAULT_RATE_LIMIT_MAX = 5;
 const DEFAULT_RATE_LIMIT_WINDOW_MS = 10 * 60 * 1000;
+const DEFAULT_CONTACT_RETENTION_DAYS = 180;
+const MAX_CONTACT_RETENTION_DAYS = 3650;
+const DAY_MS = 24 * 60 * 60 * 1000;
 const LOGIN_RATE_LIMIT_MAX = 5;
 const LOGIN_RATE_LIMIT_WINDOW_MS = 10 * 60 * 1000;
 // Step-up (OTP) policy: emailed 6-digit codes, short-lived and attempt-capped;
@@ -263,7 +269,115 @@ function jsonResponse(payload: unknown, status = 200, extraHeaders?: HeadersInit
   });
 }
 
-function sitemapResponse(): Response {
+type ReaderLookup =
+  | { state: "not-reading" }
+  | { state: "missing" }
+  | { state: "found"; kind: "research" | "blog"; item: ContentItem };
+
+/** Resolve a `/reading/:kind/:id` page to a published item, if any. */
+async function lookupReaderItem(env: unknown, pathname: string): Promise<ReaderLookup> {
+  const match = pathname.match(/^\/reading\/([^/]+)\/([^/]+)\/?$/);
+  if (!match) return { state: "not-reading" };
+  let kind: string;
+  let id: string;
+  try {
+    kind = decodeURIComponent(match[1]!);
+    id = decodeURIComponent(match[2]!);
+  } catch {
+    return { state: "missing" };
+  }
+  if (kind !== "research" && kind !== "blog") return { state: "missing" };
+  try {
+    const { items } = await queryVisibleContent(getDb(env), kind);
+    const item = items.find((candidate) => String(candidate.id) === id);
+    return item ? { state: "found", kind, item } : { state: "missing" };
+  } catch {
+    // Let the page render (and its client API fetch decide) if D1 is unavailable.
+    return { state: "not-reading" };
+  }
+}
+
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+/** Fill SSR head metadata for an article before hydration. */
+async function injectReaderMetadata(
+  response: Response,
+  kind: "research" | "blog",
+  item: ContentItem,
+  nonce: string,
+): Promise<Response> {
+  const html = await response.text();
+  const headers = new Headers(response.headers);
+  headers.delete("content-length");
+  headers.delete("content-encoding");
+  if (!html.includes("</head>")) return new Response(html, { status: response.status, headers });
+
+  const title = `${item.title} | ${site.name}`;
+  const description = item.description || item.subtitle || `Research notes by ${site.name}.`;
+  const canonical = `${site.url}/reading/${kind}/${encodeURIComponent(String(item.id))}`;
+  const titleAttr = escapeHtml(title);
+  const descriptionAttr = escapeHtml(description);
+  const descriptionMeta = `<meta name="description" content="${descriptionAttr}">`;
+  const jsonLd = JSON.stringify({
+    "@context": "https://schema.org",
+    "@type": "Article",
+    headline: item.title,
+    description: item.description || item.subtitle || undefined,
+    author: { "@type": "Person", name: site.name, url: site.url },
+    mainEntityOfPage: canonical,
+  }).replace(/</g, "\\u003c");
+
+  let out = html.replace(/<title>[^<]*<\/title>/i, `<title>${titleAttr}</title>`);
+  if (/<meta\b[^>]*\bname=["']description["'][^>]*>/i.test(out)) {
+    out = out.replace(/<meta\b[^>]*\bname=["']description["'][^>]*>/i, descriptionMeta);
+  } else {
+    out = out.replace(
+      /<\/title>/i,
+      `</title><meta name="description" content="${descriptionAttr}">`,
+    );
+  }
+  out = out.replace(
+    /<meta\b[^>]*\bproperty=["']og:title["'][^>]*>/i,
+    `<meta property="og:title" content="${titleAttr}">`,
+  );
+  out = out.replace(
+    /<meta\b[^>]*\bproperty=["']og:description["'][^>]*>/i,
+    `<meta property="og:description" content="${descriptionAttr}">`,
+  );
+  out = out.replace(
+    "</head>",
+    `<script type="application/ld+json" nonce="${escapeHtml(nonce)}">${jsonLd}</script></head>`,
+  );
+  return new Response(out, { status: response.status, headers });
+}
+
+async function sitemapResponse(env: unknown): Promise<Response> {
+  const db = getDb(env);
+  const readerUrls: { loc: string; lastmod?: string }[] = [];
+  for (const kind of ["research", "blog"] as ContentKind[]) {
+    const { items } = await queryVisibleContent(db, kind);
+    for (const item of items) {
+      const ts = item.updated_at ?? item.created_at;
+      readerUrls.push({
+        loc: `${site.url}/reading/${kind}/${encodeURIComponent(String(item.id))}`,
+        lastmod: typeof ts === "number" ? new Date(ts).toISOString() : undefined,
+      });
+    }
+  }
+  const readerEntries = readerUrls
+    .map(
+      (entry) => `  <url>
+    <loc>${escapeXml(entry.loc)}</loc>
+${entry.lastmod ? `    <lastmod>${entry.lastmod}</lastmod>\n` : ""}  </url>`,
+    )
+    .join("\n");
   const body = `<?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
   <url>
@@ -271,6 +385,7 @@ function sitemapResponse(): Response {
     <changefreq>weekly</changefreq>
     <priority>1.0</priority>
   </url>
+${readerEntries}
 </urlset>
 `;
 
@@ -364,6 +479,32 @@ function getClientIp(request: Request): string {
   return request.headers.get("cf-connecting-ip")?.trim() || "unknown";
 }
 
+/**
+ * Pseudonymize the client IP before it touches storage. A keyed hash is used
+ * when a secret is configured (ADMIN_OTP_SECRET / RESEND_API_KEY); otherwise
+ * fall back to a salted SHA-256 so raw addresses are still never persisted.
+ */
+async function contactIpDigest(env: unknown, ip: string): Promise<string> {
+  const workerEnv = getWorkerEnv(env);
+  const secret =
+    getEnvValue(workerEnv, "ADMIN_OTP_SECRET") || getEnvValue(workerEnv, "RESEND_API_KEY");
+  const input = `contact-ip:${ip}`;
+  return secret ? hmacSha256Hex(secret, input) : sha256Hex(input);
+}
+
+function getContactRetentionCutoff(env: unknown): number {
+  const workerEnv = getWorkerEnv(env);
+  const raw = getEnvValue(workerEnv, "CONTACT_RETENTION_DAYS");
+  let days = DEFAULT_CONTACT_RETENTION_DAYS;
+  if (raw) {
+    const parsed = Number.parseInt(raw, 10);
+    if (Number.isFinite(parsed) && parsed > 0) {
+      days = Math.min(parsed, MAX_CONTACT_RETENTION_DAYS);
+    }
+  }
+  return Date.now() - days * DAY_MS;
+}
+
 function hitRateLimit(
   store: Map<string, number[]>,
   key: string,
@@ -389,8 +530,12 @@ function hitRateLimit(
   return false;
 }
 
-function isRateLimited(request: Request, workerEnv: WorkerEnv): boolean {
-  const ip = getClientIp(request);
+async function isContactRateLimited(
+  request: Request,
+  env: unknown,
+  ipDigest?: string,
+): Promise<boolean> {
+  const workerEnv = getWorkerEnv(env);
   const windowMs = getNumberEnvValue(
     workerEnv,
     "CONTACT_RATE_LIMIT_WINDOW_MS",
@@ -401,7 +546,31 @@ function isRateLimited(request: Request, workerEnv: WorkerEnv): boolean {
     "CONTACT_RATE_LIMIT_MAX",
     DEFAULT_RATE_LIMIT_MAX,
   );
-  return hitRateLimit(contactRateLimitStore, `contact:${ip}`, windowMs, maxRequests);
+  const db = getDb(env);
+  const bucket = `contact-ip:${ipDigest ?? (await contactIpDigest(env, getClientIp(request)))}`;
+  if (!db) return hitRateLimit(contactRateLimitStore, bucket, windowMs, maxRequests);
+  const now = Date.now();
+  const cutoff = now - windowMs;
+  try {
+    const row = await db
+      .prepare("SELECT COUNT(*) AS n FROM contact_rate_limits WHERE bucket = ? AND created_at > ?")
+      .bind(bucket, cutoff)
+      .first<{ n: number }>();
+    if (Number(row?.n ?? 0) >= maxRequests) return true;
+    await db
+      .prepare("DELETE FROM contact_rate_limits WHERE created_at <= ?")
+      .bind(cutoff)
+      .run()
+      .catch(() => {});
+    await db
+      .prepare("INSERT INTO contact_rate_limits (bucket, created_at) VALUES (?, ?)")
+      .bind(bucket, now)
+      .run();
+    return false;
+  } catch (error) {
+    console.error("Contact throttle check failed", error);
+    return hitRateLimit(contactRateLimitStore, bucket, windowMs, maxRequests);
+  }
 }
 
 function isLoginRateLimited(request: Request): boolean {
@@ -446,9 +615,10 @@ async function isLoginRateLimitedPersistent(
     else for (const s of inserts) await s.run();
     return false;
   } catch (error) {
-    // Never lock the owner out because of a throttle-table problem.
-    console.error("Login throttle check failed", error);
-    return false;
+    // Keep the best-effort per-isolate limiter active if the throttle table or
+    // its migration is unavailable instead of disabling brute-force protection.
+    console.error("Login throttle check failed; using in-memory fallback", error);
+    return isLoginRateLimited(request);
   }
 }
 
@@ -513,9 +683,16 @@ type StoredMessage = {
 const fallbackMessages: StoredMessage[] = [];
 let fallbackMessageSeq = 1;
 
+function pruneFallbackMessages(retentionCutoff: number): void {
+  for (let i = fallbackMessages.length - 1; i >= 0; i--) {
+    if (fallbackMessages[i].created_at < retentionCutoff) fallbackMessages.splice(i, 1);
+  }
+}
+
 async function storeContactMessage(
   db: D1Database | null,
   entry: Omit<StoredMessage, "id" | "created_at">,
+  retentionCutoff: number,
 ): Promise<void> {
   const created_at = Date.now();
   if (db) {
@@ -525,14 +702,29 @@ async function storeContactMessage(
       )
       .bind(entry.name, entry.email, entry.message, entry.ip, created_at)
       .run();
+    await db
+      .prepare("DELETE FROM contact_messages WHERE created_at < ?")
+      .bind(retentionCutoff)
+      .run()
+      .catch((error) => console.error("Contact retention prune failed", error));
     return;
   }
+  pruneFallbackMessages(retentionCutoff);
   fallbackMessages.push({ ...entry, id: fallbackMessageSeq++, created_at });
   if (fallbackMessages.length > 200) fallbackMessages.splice(0, fallbackMessages.length - 200);
 }
 
-async function listContactMessages(db: D1Database | null, limit: number): Promise<StoredMessage[]> {
+async function listContactMessages(
+  db: D1Database | null,
+  limit: number,
+  retentionCutoff: number,
+): Promise<StoredMessage[]> {
   if (db) {
+    await db
+      .prepare("DELETE FROM contact_messages WHERE created_at < ?")
+      .bind(retentionCutoff)
+      .run()
+      .catch((error) => console.error("Contact retention prune failed", error));
     const res = await db
       .prepare(
         "SELECT id, name, email, message, ip, created_at FROM contact_messages ORDER BY id DESC LIMIT ?",
@@ -548,17 +740,35 @@ async function listContactMessages(db: D1Database | null, limit: number): Promis
       created_at: Number(r.created_at ?? 0),
     }));
   }
+  pruneFallbackMessages(retentionCutoff);
   return [...fallbackMessages].sort((a, b) => b.id - a.id).slice(0, limit);
+}
+
+async function fetchWithTimeout(
+  input: string,
+  init: RequestInit,
+  timeoutMs = 10_000,
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(input, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /** Cloudflare Turnstile check — enforced only when a secret is configured. */
 async function verifyTurnstile(secret: string, token: string, ip: string): Promise<boolean> {
   try {
-    const res = await fetch("https://challenges.cloudflare.com/turnstile/v0/siteverify", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ secret, response: token, remoteip: ip }),
-    });
+    const res = await fetchWithTimeout(
+      "https://challenges.cloudflare.com/turnstile/v0/siteverify",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ secret, response: token, remoteip: ip }),
+      },
+    );
     if (!res.ok) return false;
     const data = (await res.json()) as { success?: boolean };
     return data.success === true;
@@ -589,6 +799,15 @@ async function handleContactRequest(request: Request, env: unknown): Promise<Res
     return jsonResponse({ ok: true });
   }
 
+  const clientIp = getClientIp(request);
+  const ipDigest = await contactIpDigest(env, clientIp);
+
+  // Throttle before Turnstile: invalid/missing captcha tokens must not bypass
+  // the per-IP limiter, and D1 persistence keeps the cap shared across isolates.
+  if (await isContactRateLimited(request, env, ipDigest)) {
+    return jsonResponse({ error: "Too many requests. Please try again later." }, 429);
+  }
+
   const workerEnv = getWorkerEnv(env);
 
   // Captcha gate (only when the owner configured Turnstile).
@@ -601,28 +820,32 @@ async function handleContactRequest(request: Request, env: unknown): Promise<Res
     if (!token) {
       return jsonResponse({ error: "Please complete the captcha." }, 400);
     }
-    const human = await verifyTurnstile(turnstileSecret, token, getClientIp(request));
+    const human = await verifyTurnstile(turnstileSecret, token, clientIp);
     if (!human) {
       return jsonResponse({ error: "Captcha verification failed. Try again." }, 403);
     }
   }
 
-  if (isRateLimited(request, workerEnv)) {
-    return jsonResponse({ error: "Too many requests. Please try again later." }, 429);
-  }
-
-  // Persist first: no lead is ever lost to a mail-provider outage.
+  // Persist first: no lead is ever lost to a mail-provider outage. Without
+  // D1, only an explicit local-dev fallback may use the in-memory inbox.
   let stored = false;
-  try {
-    await storeContactMessage(getDb(env), {
-      name: payload.name,
-      email: payload.email,
-      message: payload.message,
-      ip: getClientIp(request),
-    });
-    stored = true;
-  } catch (error) {
-    console.error("Contact store failed", error);
+  const db = getDb(env);
+  if (db || isLocalDevFallback(env)) {
+    try {
+      await storeContactMessage(
+        db,
+        {
+          name: payload.name,
+          email: payload.email,
+          message: payload.message,
+          ip: ipDigest,
+        },
+        getContactRetentionCutoff(env),
+      );
+      stored = true;
+    } catch (error) {
+      console.error("Contact store failed", error);
+    }
   }
 
   const resendApiKey = getEnvValue(workerEnv, "RESEND_API_KEY");
@@ -635,25 +858,31 @@ async function handleContactRequest(request: Request, env: unknown): Promise<Res
   const toEmail = getEnvValue(workerEnv, "CONTACT_TO_EMAIL") || DEFAULT_TO_EMAIL;
   const fromEmail = getEnvValue(workerEnv, "RESEND_FROM_EMAIL") || DEFAULT_FROM_EMAIL;
 
-  const resendResponse = await fetch("https://api.resend.com/emails", {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${resendApiKey}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({
-      from: fromEmail,
-      to: [toEmail],
-      reply_to: payload.email,
-      subject: `Portfolio contact from ${payload.name}`,
-      text: `Name: ${payload.name}\nEmail: ${payload.email}\n\nMessage:\n${payload.message}`,
-    }),
-  });
+  try {
+    const resendResponse = await fetchWithTimeout("https://api.resend.com/emails", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${resendApiKey}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        from: fromEmail,
+        to: [toEmail],
+        reply_to: payload.email,
+        subject: `Portfolio contact from ${payload.name}`,
+        text: `Name: ${payload.name}\nEmail: ${payload.email}\n\nMessage:\n${payload.message}`,
+      }),
+    });
 
-  if (!resendResponse.ok) {
-    const errorText = await resendResponse.text();
-    console.error("Resend API error", resendResponse.status, errorText);
-    // Stored is the fallback channel; only claim success if something landed.
+    if (!resendResponse.ok) {
+      const errorText = await resendResponse.text();
+      console.error("Resend API error", resendResponse.status, errorText);
+      // Stored is the fallback channel; only claim success if something landed.
+      if (stored) return jsonResponse({ ok: true, emailed: false });
+      return jsonResponse({ error: "Could not deliver your message. Please try again." }, 502);
+    }
+  } catch (error) {
+    console.error("Resend contact send failed", error);
     if (stored) return jsonResponse({ ok: true, emailed: false });
     return jsonResponse({ error: "Could not deliver your message. Please try again." }, 502);
   }
@@ -671,7 +900,9 @@ async function handleAdminMessages(request: Request, env: unknown): Promise<Resp
     const limit =
       Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(200, Math.trunc(rawLimit)) : 50;
     try {
-      return jsonResponse({ items: await listContactMessages(getDb(env), limit) });
+      return jsonResponse({
+        items: await listContactMessages(getDb(env), limit, getContactRetentionCutoff(env)),
+      });
     } catch (error) {
       console.error("Inbox read failed", error);
       return jsonResponse({ error: "Failed to load the inbox." }, 500);
@@ -913,10 +1144,9 @@ async function rssResponse(env: unknown): Promise<Response> {
     const { items } = await queryVisibleContent(db, kind);
     for (const item of items) {
       const ts = item.updated_at ?? item.created_at;
-      const absolute = /^https?:\/\//i.test(item.url) ? item.url : `${site.url}/#${kind}`;
       entries.push({
         title: item.title,
-        link: absolute,
+        link: `${site.url}/reading/${kind}/${encodeURIComponent(String(item.id))}`,
         description: item.description || item.subtitle,
         date: typeof ts === "number" ? new Date(ts).toUTCString() : undefined,
       });
@@ -951,32 +1181,10 @@ ${e.date ? `      <pubDate>${e.date}</pubDate>\n` : ""}    </item>`,
   });
 }
 
-async function handleStatusRequest(env: unknown): Promise<Response> {
-  const db = getDb(env);
-  let metaReady = true;
-  const counts: Record<string, number> = {};
-  if (db) {
-    try {
-      await db.prepare("SELECT meta FROM content_items LIMIT 1").first();
-    } catch {
-      metaReady = false;
-    }
-    try {
-      // FakeD1-compatible shape: kind column only, tallied in JS.
-      const res = await db.prepare("SELECT kind FROM content_items").all<Record<string, unknown>>();
-      for (const row of res.results) {
-        const k = typeof row.kind === "string" ? row.kind : "unknown";
-        counts[k] = (counts[k] ?? 0) + 1;
-      }
-    } catch (error) {
-      console.error("Status counts failed", error);
-    }
-  }
-  return jsonResponse(
-    { ok: true, time: Date.now(), db: Boolean(db), metaReady, counts },
-    200,
-    publicCacheHeaders(),
-  );
+async function handleStatusRequest(): Promise<Response> {
+  // Public liveness probe only — deployment shape and record counts are
+  // available to signed-in admins via /api/admin/status.
+  return jsonResponse({ ok: true, time: Date.now() }, 200, noStoreHeaders());
 }
 
 /* ---------------- Content + Admin APIs ---------------- */
@@ -1264,7 +1472,7 @@ async function sendOtpEmail(env: unknown, to: string, code: string): Promise<boo
   if (!resendApiKey) return false;
   const fromEmail = getEnvValue(workerEnv, "RESEND_FROM_EMAIL") || DEFAULT_FROM_EMAIL;
   try {
-    const res = await fetch("https://api.resend.com/emails", {
+    const res = await fetchWithTimeout("https://api.resend.com/emails", {
       method: "POST",
       headers: {
         Authorization: `Bearer ${resendApiKey}`,
@@ -1299,6 +1507,14 @@ async function getLiveOtp(db: D1Database, userId: number): Promise<OtpRow | null
   return row;
 }
 
+async function hashOtpCode(env: unknown, userId: number, code: string): Promise<string | null> {
+  const workerEnv = getWorkerEnv(env);
+  const secret =
+    getEnvValue(workerEnv, "ADMIN_OTP_SECRET") || getEnvValue(workerEnv, "RESEND_API_KEY");
+  if (!secret) return null;
+  return hmacSha256Hex(secret, `otp:${userId}:${code}`);
+}
+
 async function destroyGrant(request: Request, env: unknown): Promise<void> {
   const token = getGrantTokenFromCookie(request);
   if (!token) return;
@@ -1309,24 +1525,6 @@ async function destroyGrant(request: Request, env: unknown): Promise<void> {
   await db
     .prepare("DELETE FROM admin_grants WHERE token_hash = ?")
     .bind(tokenHash)
-    .run()
-    .catch(() => {});
-}
-
-async function destroyAllUserGrants(db: D1Database, userId: number): Promise<void> {
-  await db
-    .prepare("DELETE FROM admin_grants WHERE user_id = ?")
-    .bind(userId)
-    .run()
-    .catch(() => {});
-  await db
-    .prepare("DELETE FROM admin_otps WHERE user_id = ?")
-    .bind(userId)
-    .run()
-    .catch(() => {});
-  await db
-    .prepare("DELETE FROM admin_grants WHERE expires_at < ?")
-    .bind(Date.now())
     .run()
     .catch(() => {});
 }
@@ -1524,8 +1722,20 @@ async function handleOtpRequest(request: Request, env: unknown): Promise<Respons
       return jsonResponse({ error: "Alert email is misconfigured. Set a valid ADMIN_EMAIL." }, 501);
     }
 
-    // Invalidate previous live codes; keep rows inside the hourly window so the
-    // send cap above can count them, and only prune rows older than the window.
+    const code = newOtpCode();
+    const codeHash = await hashOtpCode(env, user.id, code);
+    if (!codeHash) {
+      return jsonResponse({ error: "OTP hashing secret is not configured." }, 501);
+    }
+    const sent = await sendOtpEmail(env, alertEmail, code);
+    if (!sent) {
+      // Failed sends must not consume the hourly quota or resend cooldown,
+      // and should leave any previous live code untouched.
+      return jsonResponse({ error: "Failed to send the code. Try again shortly." }, 502);
+    }
+
+    // Only after delivery succeeds: invalidate previous live codes, keep rows
+    // inside the hourly window so the send cap can count them, and prune old.
     await db
       .prepare("UPDATE admin_otps SET used = 1 WHERE user_id = ? AND used = 0")
       .bind(user.id)
@@ -1535,25 +1745,12 @@ async function handleOtpRequest(request: Request, env: unknown): Promise<Respons
       .bind(user.id, now - 60 * 60 * 1000)
       .run()
       .catch(() => {});
-
-    const code = newOtpCode();
-    const codeHash = await sha256Hex(code);
     await db
       .prepare(
         "INSERT INTO admin_otps (user_id, code_hash, expires_at, attempts, used, created_at) VALUES (?, ?, ?, 0, 0, ?)",
       )
       .bind(user.id, codeHash, now + OTP_TTL_MS, now)
       .run();
-
-    const sent = await sendOtpEmail(env, alertEmail, code);
-    if (!sent) {
-      await db
-        .prepare("UPDATE admin_otps SET used = 1 WHERE user_id = ? AND code_hash = ?")
-        .bind(user.id, codeHash)
-        .run()
-        .catch(() => {});
-      return jsonResponse({ error: "Failed to send the code. Try again shortly." }, 502);
-    }
     return jsonResponse({ ok: true, expiresIn: Math.floor(OTP_TTL_MS / 1000) });
   } catch (error) {
     console.error("OTP request failed", error);
@@ -1601,7 +1798,10 @@ async function handleOtpVerify(request: Request, env: unknown): Promise<Response
         403,
       );
     }
-    const candidateHash = await sha256Hex(code);
+    const candidateHash = await hashOtpCode(env, user.id, code);
+    if (!candidateHash) {
+      return jsonResponse({ error: "Verification is not configured." }, 503);
+    }
     if (!timingSafeEqualHex(candidateHash, row.code_hash)) {
       await db
         .prepare("UPDATE admin_otps SET attempts = attempts + 1 WHERE id = ?")
@@ -1862,10 +2062,25 @@ async function handleAdminReorder(request: Request, env: unknown): Promise<Respo
       return jsonResponse({ error: "Invalid id in order list." }, 400);
     numericIds.push(n);
   }
+  if (new Set(numericIds).size !== numericIds.length) {
+    return jsonResponse({ error: "Order list contains duplicate ids." }, 400);
+  }
+  const orderMismatch = (existingIds: number[]) =>
+    existingIds.length !== numericIds.length || numericIds.some((id) => !existingIds.includes(id));
   const now = Date.now();
   const db = getDb(env);
   if (db) {
     try {
+      const existing = await db
+        .prepare("SELECT id FROM content_items WHERE kind = ?")
+        .bind(kind)
+        .all<{ id: number }>();
+      if (orderMismatch(existing.results.map((r) => Number(r.id)))) {
+        return jsonResponse(
+          { error: "Order must include every item of this kind exactly once." },
+          400,
+        );
+      }
       if (db.batch) {
         await db.batch(
           numericIds.map((id, index) =>
@@ -1892,6 +2107,12 @@ async function handleAdminReorder(request: Request, env: unknown): Promise<Respo
       return jsonResponse({ error: "Failed to reorder." }, 500);
     }
   }
+  const fallbackIds = [...fallbackContent.values()]
+    .filter((row) => row.kind === kind)
+    .map((row) => Number(row.id));
+  if (orderMismatch(fallbackIds)) {
+    return jsonResponse({ error: "Order must include every item of this kind exactly once." }, 400);
+  }
   numericIds.forEach((id, index) => {
     const row = fallbackContent.get(id);
     if (row && row.kind === kind) {
@@ -1910,8 +2131,11 @@ async function handleAdminSeedImport(request: Request, env: unknown): Promise<Re
   if (!db) {
     return jsonResponse({ error: "Seed import needs D1. Nothing was changed." }, 501);
   }
-  const body = ((await readJson(request)) ?? {}) as Record<string, unknown>;
-  const kind = body.kind ?? "certification";
+  const parsed = await readJson(request);
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return jsonResponse({ error: "Provide a JSON body with { kind }." }, 400);
+  }
+  const kind = (parsed as Record<string, unknown>).kind;
   if (!isContentKind(kind)) {
     return jsonResponse({ error: "Invalid kind." }, 400);
   }
@@ -1931,27 +2155,27 @@ async function handleAdminSeedImport(request: Request, env: unknown): Promise<Re
       );
     }
     const now = Date.now();
-    for (const seed of seeds) {
-      await db
-        .prepare(
-          "INSERT INTO content_items (kind, title, subtitle, description, url, image, tags, meta, sort_order, is_visible, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        )
-        .bind(
-          seed.kind,
-          seed.title,
-          seed.subtitle,
-          seed.description,
-          seed.url,
-          seed.image,
-          JSON.stringify(seed.tags),
-          JSON.stringify(seed.meta ?? {}),
-          seed.sort_order,
-          1,
-          now,
-          now,
-        )
-        .run();
-    }
+    const stmt = db.prepare(
+      "INSERT INTO content_items (kind, title, subtitle, description, url, image, tags, meta, sort_order, is_visible, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    );
+    const inserts = seeds.map((seed) =>
+      stmt.bind(
+        seed.kind,
+        seed.title,
+        seed.subtitle,
+        seed.description,
+        seed.url,
+        seed.image,
+        JSON.stringify(seed.tags),
+        JSON.stringify(seed.meta ?? {}),
+        seed.sort_order,
+        1,
+        now,
+        now,
+      ),
+    );
+    if (db.batch) await db.batch(inserts);
+    else for (const insert of inserts) await insert.run();
     return jsonResponse({ ok: true, imported: seeds.length }, 201);
   } catch (error) {
     console.error("Seed import failed", error);
@@ -2003,27 +2227,42 @@ async function handleAdminSettings(request: Request, env: unknown): Promise<Resp
     const grant = await requireGrant(request, env, user);
     if (grant instanceof Response) return grant;
     const body = ((await readJson(request)) ?? {}) as Record<string, unknown>;
-    const key = typeof body.key === "string" ? body.key : "";
-    const validated = validateSettingValue(key, body.value);
-    if (!validated.ok) return jsonResponse({ error: validated.error }, 400);
+    let updates: { key: string; value: string }[];
+    if (body.updates !== undefined) {
+      if (!body.updates || typeof body.updates !== "object" || Array.isArray(body.updates)) {
+        return jsonResponse({ error: "updates must be an object of setting values." }, 400);
+      }
+      updates = [];
+      for (const [key, value] of Object.entries(body.updates as Record<string, unknown>)) {
+        const validated = validateSettingValue(key, value);
+        if (!validated.ok) return jsonResponse({ error: validated.error }, 400);
+        updates.push({ key, value: validated.value });
+      }
+    } else {
+      const key = typeof body.key === "string" ? body.key : "";
+      const validated = validateSettingValue(key, body.value);
+      if (!validated.ok) return jsonResponse({ error: validated.error }, 400);
+      updates = [{ key, value: validated.value }];
+    }
+    if (updates.length === 0) return jsonResponse({ ok: true, saved: 0 });
     const db = getDb(env);
     const now = Date.now();
     if (db) {
       try {
-        await db
-          .prepare(
-            "INSERT INTO site_settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
-          )
-          .bind(key, validated.value, now)
-          .run();
-        return jsonResponse({ ok: true });
+        const stmt = db.prepare(
+          "INSERT INTO site_settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+        );
+        const statements = updates.map((u) => stmt.bind(u.key, u.value, now));
+        if (db.batch) await db.batch(statements);
+        else for (const s of statements) await s.run();
+        return jsonResponse({ ok: true, saved: updates.length });
       } catch (error) {
         console.error("Settings save failed", error);
-        return jsonResponse({ error: "Failed to save setting." }, 500);
+        return jsonResponse({ error: "Failed to save settings." }, 500);
       }
     }
-    fallbackSettings[key] = validated.value;
-    return jsonResponse({ ok: true });
+    for (const u of updates) fallbackSettings[u.key] = u.value;
+    return jsonResponse({ ok: true, saved: updates.length });
   }
 
   return new Response("Method not allowed", {
@@ -2081,20 +2320,29 @@ async function handleAdminPassword(request: Request, env: unknown): Promise<Resp
   if (!admin || !(await verifyPassword(currentPassword, admin.salt, admin.password_hash))) {
     return jsonResponse({ error: "Current password is incorrect." }, 401);
   }
-  const { hash, salt } = await hashPassword(newPassword as string);
-  await db
-    .prepare("UPDATE admin_users SET password_hash = ?, salt = ? WHERE id = ?")
-    .bind(hash, salt, admin.id)
-    .run();
-  const token = getSessionTokenFromCookie(request);
-  const keepHash = token ? await sha256Hex(token).catch(() => "") : "";
-  await db
-    .prepare("DELETE FROM admin_sessions WHERE user_id = ? AND token_hash != ?")
-    .bind(admin.id, keepHash)
-    .run()
-    .catch(() => {});
-  // A password change ends all step-up grants too — re-verify afterwards.
-  await destroyAllUserGrants(db, admin.id);
+  try {
+    const { hash, salt } = await hashPassword(newPassword as string);
+    const token = getSessionTokenFromCookie(request);
+    const keepHash = token ? await sha256Hex(token).catch(() => "") : "";
+    const now = Date.now();
+    const statements = [
+      db
+        .prepare("UPDATE admin_users SET password_hash = ?, salt = ? WHERE id = ?")
+        .bind(hash, salt, admin.id),
+      db
+        .prepare("DELETE FROM admin_sessions WHERE user_id = ? AND token_hash != ?")
+        .bind(admin.id, keepHash),
+      // A password change ends all step-up grants and pending codes too.
+      db.prepare("DELETE FROM admin_grants WHERE user_id = ?").bind(admin.id),
+      db.prepare("DELETE FROM admin_otps WHERE user_id = ?").bind(admin.id),
+      db.prepare("DELETE FROM admin_grants WHERE expires_at < ?").bind(now),
+    ];
+    if (db.batch) await db.batch(statements);
+    else for (const statement of statements) await statement.run();
+  } catch (error) {
+    console.error("Password update failed", error);
+    return jsonResponse({ error: "Failed to update password." }, 500);
+  }
   return jsonResponse({ ok: true }, 200, {
     "set-cookie": buildClearedGrantCookie(isSecureRequest(request)),
   });
@@ -2279,13 +2527,15 @@ async function normalizeCatastrophicSsrResponse(response: Response): Promise<Res
 
 export default {
   async fetch(request: Request, env: unknown, ctx: unknown) {
+    let isApiRequest = false;
     try {
       const url = new URL(request.url);
+      isApiRequest = url.pathname === "/api" || url.pathname.startsWith("/api/");
       if (url.pathname === ROBOTS_PATH) {
         return robotsResponse();
       }
       if (url.pathname === SITEMAP_PATH) {
-        return sitemapResponse();
+        return await sitemapResponse(env);
       }
       if (url.pathname === RSS_PATH) {
         return await rssResponse(env);
@@ -2297,7 +2547,7 @@ export default {
             headers: { allow: "GET", ...securityHeaders() },
           });
         }
-        return await handleStatusRequest(env);
+        return await handleStatusRequest();
       }
       if (url.pathname === "/media" || url.pathname.startsWith("/media/")) {
         let key: string;
@@ -2332,13 +2582,34 @@ export default {
 
       const nonce = generateCspNonce();
       const ssrRequest = buildSsrRequest(request, nonce);
+      const reader = await lookupReaderItem(env, url.pathname);
       const handler = await getServerEntry();
       const response = await handler.fetch(ssrRequest, env, ctx);
       const normalized = await normalizeCatastrophicSsrResponse(response);
-      const inlineFallback = normalized.headers.get("x-csp-inline-fallback") === "1";
-      return withSecurityHeaders(normalized, inlineFallback ? undefined : nonce);
+      let statusAdjusted =
+        reader.state === "missing"
+          ? new Response(normalized.body, {
+              status: 404,
+              headers: new Headers(normalized.headers),
+            })
+          : normalized;
+      if (reader.state === "found" && statusAdjusted.status === 200) {
+        statusAdjusted = await injectReaderMetadata(
+          statusAdjusted,
+          reader.kind,
+          reader.item,
+          nonce,
+        );
+      }
+      const inlineFallback = statusAdjusted.headers.get("x-csp-inline-fallback") === "1";
+      const isAdminPage = url.pathname === "/admin" || url.pathname.startsWith("/admin/");
+      const cacheSafe = isAdminPage ? withNoStore(statusAdjusted) : statusAdjusted;
+      return withSecurityHeaders(cacheSafe, inlineFallback ? undefined : nonce);
     } catch (error) {
       console.error(error);
+      if (isApiRequest) {
+        return jsonResponse({ error: "Internal server error." }, 500, noStoreHeaders());
+      }
       return brandedErrorResponse();
     }
   },

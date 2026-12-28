@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, afterEach } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { Contact } from "@/components/portfolio/Contact";
 import { Toaster } from "@/components/ui/sonner";
@@ -116,6 +116,59 @@ describe("Contact", () => {
     await user.click(screen.getByRole("button", { name: "Send message" }));
     await screen.findByText("Unable to send message right now");
     expect(screen.getByRole("button", { name: "Send message" })).not.toBeDisabled();
+  });
+
+  it("remounts the Turnstile widget after a failed submission", async () => {
+    const user = userEvent.setup();
+    let widgetId = 0;
+    const renderWidget = vi.fn(
+      (_el: HTMLElement, options: { callback?: (token: string) => void }) => {
+        options.callback?.("single-use-token");
+        return `widget-${++widgetId}`;
+      },
+    );
+    const removeWidget = vi.fn();
+    vi.stubGlobal("turnstile", { render: renderWidget, reset: vi.fn(), remove: removeWidget });
+    const fetchMock = vi.fn(async (url: unknown, _init?: RequestInit) => {
+      if (String(url).includes("/api/settings")) {
+        return { ok: true, json: async () => ({ settings: { turnstile_site_key: "site-key" } }) };
+      }
+      return { ok: false, status: 500, json: async () => ({}) };
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    renderContact();
+    await waitFor(() => expect(renderWidget).toHaveBeenCalledTimes(1));
+    await fillForm(user);
+    await user.click(screen.getByRole("button", { name: "Send message" }));
+    await screen.findByText("Unable to send message right now");
+    await waitFor(() => expect(renderWidget).toHaveBeenCalledTimes(2));
+    expect(removeWidget).toHaveBeenCalledWith("widget-1");
+    const contactCall = fetchMock.mock.calls.find(([url]) => url === "/api/contact");
+    const contactInit = contactCall?.[1] as RequestInit | undefined;
+    expect(JSON.parse(String(contactInit?.body))["cf-turnstile-response"]).toBe("single-use-token");
+  });
+
+  it("shows a retryable error when the Turnstile script fails to load", async () => {
+    const fetchMock = vi.fn(async (url: unknown) => {
+      if (String(url).includes("/api/settings")) {
+        return { ok: true, json: async () => ({ settings: { turnstile_site_key: "site-key" } }) };
+      }
+      throw new Error("unexpected fetch " + String(url));
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    renderContact();
+    await waitFor(() => {
+      expect(document.querySelector('script[src*="turnstile"]')).not.toBeNull();
+    });
+    const script = document.querySelector<HTMLScriptElement>('script[src*="turnstile"]')!;
+    fireEvent.error(script);
+    expect(await screen.findByText("Spam check unavailable.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
+    await waitFor(() => expect(document.querySelector('script[src*="turnstile"]')).toBeNull());
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => {
+      expect(document.querySelector('script[src*="turnstile"]')).not.toBeNull();
+    });
   });
 
   it("does not leak the honeypot company field", () => {

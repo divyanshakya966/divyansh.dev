@@ -33,7 +33,7 @@ describe("Projects", () => {
   it("opens the project detail dialog on click", async () => {
     const user = userEvent.setup();
     render(<Projects />);
-    await user.click(screen.getByRole("heading", { name: "AegisStack" }));
+    await user.click(screen.getByRole("button", { name: "View details about AegisStack" }));
     const dialog = await screen.findByRole("dialog");
     expect(dialog).toBeInTheDocument();
     expect(dialog).toHaveAccessibleName("AegisStack");
@@ -58,19 +58,49 @@ describe("Projects", () => {
   it("respects the GitHub link without opening the dialog", async () => {
     const user = userEvent.setup();
     render(<Projects />);
-    const card = screen.getByRole("button", { name: "View details about AegisStack" });
-    const gitHubLink = card.querySelector(
-      'a[href="https://github.com/divyanshakya966/AegisStack"]',
-    );
-    expect(gitHubLink).not.toBeNull();
-    await user.click(gitHubLink!);
+    const gitHubLink = screen.getByRole("link", {
+      name: "GitHub repository for AegisStack",
+    });
+    expect(gitHubLink).toHaveAttribute("href", "https://github.com/divyanshakya966/AegisStack");
+    await user.click(gitHubLink);
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("does not render unsafe admin-supplied project URLs", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue({
+        ok: true,
+        json: async () => ({
+          items: [
+            {
+              id: 101,
+              kind: "project",
+              title: "Unsafe Project",
+              subtitle: "Demo",
+              description: "Bad links.",
+              url: "javascript:alert(1)",
+              image: "",
+              tags: [],
+              meta: { demo: "javascript:alert(2)" },
+              sort_order: 1,
+              is_visible: true,
+            },
+          ],
+          source: "db",
+        }),
+      }),
+    );
+    render(<Projects />);
+    expect(await screen.findByRole("heading", { name: "Unsafe Project" })).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /View live demo/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /GitHub repository/ })).not.toBeInTheDocument();
   });
 
   it("shows the source link inside the dialog", async () => {
     const user = userEvent.setup();
     render(<Projects />);
-    await user.click(screen.getByRole("heading", { name: "AegisStack" }));
+    await user.click(screen.getByRole("button", { name: "View details about AegisStack" }));
     const dialog = await screen.findByRole("dialog");
     const source = dialog.querySelector('a[href="https://github.com/divyanshakya966/AegisStack"]');
     expect(source).not.toBeNull();
@@ -108,7 +138,7 @@ describe("Projects", () => {
     expect(live).toHaveAttribute("href", "https://demo.example.com");
     expect(live).toHaveAttribute("target", "_blank");
 
-    await user.click(screen.getByRole("heading", { name: "Demo Project" }));
+    await user.click(screen.getByRole("button", { name: "View details about Demo Project" }));
     const dialog = await screen.findByRole("dialog");
     const dialogLive = dialog.querySelector('a[href="https://demo.example.com"]');
     expect(dialogLive).not.toBeNull();

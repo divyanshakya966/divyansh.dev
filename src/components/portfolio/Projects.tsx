@@ -52,7 +52,7 @@ function toProject(item: ContentItem): Project {
     stack: item.tags,
     highlights: stringList(meta.highlights),
     image,
-    github: item.url || undefined,
+    github: safeHref(item.url) || undefined,
     demo,
     tag: item.subtitle,
   };
@@ -81,24 +81,20 @@ export function Projects() {
         {projects.map((p, i) => (
           <Reveal key={p.id} variant="up" delay={Math.min(i * 0.05, 0.3)}>
             <article
-              role="button"
-              tabIndex={0}
-              aria-haspopup="dialog"
-              aria-label={`View details about ${p.title}`}
               data-cursor="view"
-              onKeyDown={(e) => {
-                if (e.key === "Enter" || e.key === " ") {
-                  e.preventDefault();
-                  setOpen(p);
-                }
-              }}
-              onClick={() => setOpen(p)}
-              className="group relative grid grid-cols-[auto_1fr] sm:grid-cols-[auto_1fr_auto] items-start sm:items-center gap-x-3 gap-y-3 sm:gap-6 border-b border-white/10 px-2 sm:px-4 py-5 sm:py-6 cursor-pointer outline-none transition-colors duration-300 hover:bg-white/[0.03] focus-visible:bg-white/[0.03] focus-visible:ring-2 focus-visible:ring-ring"
+              className="group relative grid grid-cols-[auto_1fr] sm:grid-cols-[auto_1fr_auto] items-start sm:items-center gap-x-3 gap-y-3 sm:gap-6 border-b border-white/10 px-2 sm:px-4 py-5 sm:py-6 transition-colors duration-300 hover:bg-white/[0.03]"
             >
-              <span className="row-start-1 pt-1 sm:pt-0 font-mono text-xs text-muted-foreground tabular-nums">
+              <button
+                type="button"
+                aria-haspopup="dialog"
+                aria-label={`View details about ${p.title}`}
+                onClick={() => setOpen(p)}
+                className="absolute inset-0 z-0 cursor-pointer rounded-lg outline-none focus-visible:bg-white/[0.03] focus-visible:ring-2 focus-visible:ring-ring"
+              />
+              <span className="pointer-events-none row-start-1 pt-1 sm:pt-0 font-mono text-xs text-muted-foreground tabular-nums">
                 {String(i + 1).padStart(2, "0")}
               </span>
-              <div className="col-start-2 row-start-1 min-w-0">
+              <div className="pointer-events-none col-start-2 row-start-1 min-w-0">
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
                   <span className="font-mono text-[10px] uppercase tracking-[0.2em] text-muted-foreground">
                     {p.tag}
@@ -125,15 +121,14 @@ export function Projects() {
                   ))}
                 </div>
               </div>
-              <div className="col-start-2 row-start-2 sm:col-start-3 sm:row-start-1 flex flex-wrap items-center gap-2 justify-self-start sm:justify-self-auto sm:pt-0">
+              <div className="pointer-events-none relative z-10 col-start-2 row-start-2 sm:col-start-3 sm:row-start-1 flex flex-wrap items-center gap-2 justify-self-start sm:justify-self-auto sm:pt-0">
                 {p.demo && (
                   <a
                     href={p.demo}
                     target="_blank"
-                    rel="noreferrer"
-                    onClick={(e) => e.stopPropagation()}
+                    rel="noreferrer noopener"
                     aria-label={`View live demo of ${p.title}`}
-                    className="inline-flex items-center gap-1.5 rounded-full bg-white px-3.5 py-1.5 font-mono text-xs font-medium text-black transition-all duration-300 hover:shadow-glow hover:scale-[1.04] active:scale-[0.97] touch-target"
+                    className="pointer-events-auto inline-flex items-center gap-1.5 rounded-full bg-white px-3.5 py-1.5 font-mono text-xs font-medium text-black transition-all duration-300 hover:shadow-glow hover:scale-[1.04] active:scale-[0.97] touch-target"
                   >
                     <span className="relative flex h-1.5 w-1.5" aria-hidden="true">
                       <span className="absolute inline-flex h-full w-full rounded-full bg-emerald-500 opacity-75 animate-ping" />
@@ -147,10 +142,9 @@ export function Projects() {
                   <a
                     href={p.github}
                     target="_blank"
-                    rel="noreferrer"
-                    onClick={(e) => e.stopPropagation()}
-                    aria-label="GitHub"
-                    className="grid place-items-center h-8 w-8 rounded-lg border border-transparent text-muted-foreground transition-colors hover:border-white/15 hover:bg-white/[0.05] hover:text-foreground touch-target"
+                    rel="noreferrer noopener"
+                    aria-label={`GitHub repository for ${p.title}`}
+                    className="pointer-events-auto grid place-items-center h-8 w-8 rounded-lg border border-transparent text-muted-foreground transition-colors hover:border-white/15 hover:bg-white/[0.05] hover:text-foreground touch-target"
                   >
                     <Github size={14} />
                   </a>

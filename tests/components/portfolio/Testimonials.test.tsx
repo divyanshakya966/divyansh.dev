@@ -52,4 +52,31 @@ describe("Testimonials", () => {
     expect(screen.getByText("Jane Mentor")).toBeInTheDocument();
     expect(screen.getByText(/ships secure code fast/)).toBeInTheDocument();
   });
+
+  it("renders every published testimonial instead of truncating after four", async () => {
+    const items = Array.from({ length: 7 }, (_, i) => ({
+      id: i + 1,
+      kind: "testimonial",
+      title: `Person ${i + 1}`,
+      subtitle: "Reviewer",
+      description: `Quote number ${i + 1}`,
+      url: "",
+      image: "",
+      tags: [],
+      meta: {},
+      sort_order: i + 1,
+      is_visible: true,
+    }));
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: unknown) =>
+        String(url).includes("/api/content")
+          ? { ok: true, json: async () => ({ items, source: "db" }) }
+          : { ok: true, json: async () => ({ settings: {} }) },
+      ),
+    );
+    render(<Testimonials />);
+    expect(await screen.findByText("Person 7")).toBeInTheDocument();
+    expect(screen.getByText(/Quote number 7/)).toBeInTheDocument();
+  });
 });

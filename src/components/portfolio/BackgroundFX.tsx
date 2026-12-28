@@ -126,6 +126,7 @@ export function BackgroundFX() {
 
   useEffect(() => {
     let raf = 0;
+    const reduce = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
     const onScroll = () => {
       cancelAnimationFrame(raf);
       raf = requestAnimationFrame(() => {
@@ -142,7 +143,7 @@ export function BackgroundFX() {
       auroraRef.current.style.background = `radial-gradient(700px circle at ${x}% ${y}%, oklch(0.97 0 0 / 0.07), transparent 60%)`;
     };
     window.addEventListener("scroll", onScroll, { passive: true });
-    window.addEventListener("mousemove", onMove, { passive: true });
+    if (!reduce) window.addEventListener("mousemove", onMove, { passive: true });
     onScroll();
     return () => {
       window.removeEventListener("scroll", onScroll);
@@ -153,7 +154,10 @@ export function BackgroundFX() {
 
   return (
     <>
-      <div className="fixed top-0 inset-x-0 h-px z-[60] pointer-events-none bg-foreground/5">
+      <div
+        aria-hidden="true"
+        className="fixed top-0 inset-x-0 h-px z-[60] pointer-events-none bg-foreground/5"
+      >
         <div
           ref={progressRef}
           className="h-full origin-left bg-foreground"
@@ -161,8 +165,12 @@ export function BackgroundFX() {
         />
       </div>
 
-      <div className="fixed inset-0 -z-10 overflow-hidden pointer-events-none">
-        <canvas ref={canvasRef} className="matrix-rain absolute inset-0 opacity-[0.55]" />
+      <div aria-hidden="true" className="fixed inset-0 -z-10 overflow-hidden pointer-events-none">
+        <canvas
+          ref={canvasRef}
+          aria-hidden="true"
+          className="matrix-rain absolute inset-0 opacity-[0.55]"
+        />
         <div ref={auroraRef} className="absolute inset-0" />
         <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_center,transparent_25%,var(--background)_92%)]" />
         <div className="absolute inset-0 portfolio-light-vignette" />
