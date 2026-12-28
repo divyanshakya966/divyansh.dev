@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it, beforeEach } from "vitest";
 import server from "@/server";
 import { FakeD1, authedCookies, cookieFrom, login, req, seedAdmin } from "./fake-d1";

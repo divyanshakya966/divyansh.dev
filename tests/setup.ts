@@ -2,8 +2,10 @@ import "@testing-library/jest-dom/vitest";
 import { afterEach, beforeEach, vi } from "vitest";
 import { cleanup } from "@testing-library/react";
 
+const hasDom = typeof window !== "undefined";
+
 afterEach(() => {
-  cleanup();
+  if (hasDom) cleanup();
 });
 
 /**
@@ -62,14 +64,16 @@ declare global {
   }
 }
 
-beforeEach(() => {
-  window.__ioInstances = [];
-  vi.stubGlobal("IntersectionObserver", MockIntersectionObserver);
-});
+if (hasDom) {
+  beforeEach(() => {
+    window.__ioInstances = [];
+    vi.stubGlobal("IntersectionObserver", MockIntersectionObserver);
+  });
 
-afterEach(() => {
-  vi.unstubAllGlobals();
-});
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+}
 
 /**
  * matchMedia stub — controllable per test via `setMatchMedia`.
@@ -87,10 +91,12 @@ const matchMediaImpl = (query: string): MediaQueryList =>
     dispatchEvent: vi.fn(),
   }) as unknown as MediaQueryList;
 
-Object.defineProperty(window, "matchMedia", {
-  writable: true,
-  value: matchMediaImpl,
-});
+if (hasDom) {
+  Object.defineProperty(window, "matchMedia", {
+    writable: true,
+    value: matchMediaImpl,
+  });
+}
 
 /** Override matchMedia results in a test, e.g. setMatchMedia({ matches: { "…": true } }). */
 export function setMatchMedia(overrides: Record<string, boolean>) {
@@ -108,7 +114,7 @@ export function setMatchMedia(overrides: Record<string, boolean>) {
 }
 
 /** Minimal ResizeObserver stub (used by Radix primitives). */
-if (typeof window.ResizeObserver === "undefined") {
+if (hasDom && typeof window.ResizeObserver === "undefined") {
   class MockResizeObserver implements ResizeObserver {
     observe() {}
     unobserve() {}

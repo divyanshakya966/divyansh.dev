@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it, beforeEach, afterEach, vi } from "vitest";
 
 vi.mock("@/lib/admin-auth", async (importOriginal) => ({
